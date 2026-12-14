@@ -11,9 +11,10 @@ const server = new McpServer(
   { name: 'macos-nav', version: '1.0.0' },
   {
     instructions:
-      'Native macOS human-like GUI automation via Vision OCR, AXUIElement, CoreGraphics, and CoreAudio with a mandatory glowing HUD overlay (Esc x2 emergency stop). ' +
-      'Typical flow: inspect state with macos_sys_status or capture with macos_shot (defaults to external monitor when connected so the built-in screen stays free), ' +
-      'act via macos_click / macos_type / macos_key / macos_scroll / macos_open / macos_find, and ALWAYS call macos_hud_stop when done.',
+      'Use MacosNav to browse the real desktop browser, operate any macOS app, or configure Mac settings that require GUI interaction or native system controls (especially when API/CLI/headless tools cannot reach the user session or UI). ' +
+      'Keep the workflow cohesive: once you start a GUI or web task with MacosNav, complete the entire interaction through macos_* tools instead of mixing AppleScript, bash UI hacks, or another browser automation method. ' +
+      'Quick settings & media (volume, mute, play/pause/next, brightness, Wi-Fi, dark mode, clipboard, active audio apps, displays): use macos_sys_status and macos_sys_set directly without clicking UI. ' +
+      'GUI & web flow: open URLs in the real browser with macos_open, inspect the screen with macos_shot (use include_image=false when OCR/AX text is enough; defaults to the external display when connected), act with macos_click / macos_type / macos_key / macos_scroll / macos_find, and ALWAYS call macos_hud_stop when finished or on failure.',
   },
 );
 
