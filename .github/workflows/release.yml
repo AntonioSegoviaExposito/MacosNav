@@ -1,0 +1,37 @@
+name: Release macOS Binaries
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-darwin-arm64:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile Swift binaries (arm64)
+        run: |
+          mkdir -p native/build
+          swiftc -O -target arm64-apple-macos14.0 native/macos_nav.swift -o native/build/macos-nav
+          swiftc -O -target arm64-apple-macos14.0 native/macos_nav_hud.swift -o native/build/macos-nav-hud
+          chmod +x native/build/macos-nav native/build/macos-nav-hud
+
+      - name: Package tarball and SHA-256 checksum
+        run: |
+          tar -czf macos-nav-darwin-arm64.tar.gz -C native/build macos-nav macos-nav-hud
+          shasum -a 256 macos-nav-darwin-arm64.tar.gz > checksums.txt
+          cat checksums.txt
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" macos-nav-darwin-arm64.tar.gz checksums.txt --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" macos-nav-darwin-arm64.tar.gz checksums.txt --title "${GITHUB_REF_NAME}" --generate-notes
+          fi
