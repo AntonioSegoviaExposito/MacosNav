@@ -1,0 +1,35 @@
+.github/workflows/release.yml
+  s_230f9cd3cb0d4e::t_2309ccfafc3979 1-37
+.gitignore
+  s_230f9cd3cb0d4e::t_a3b0ffa31be282 1-5
+README.md
+  s_230f9cd3cb0d4e::t_62a8e0e05a7c0b 1-78
+native/macos_nav.swift
+  s_230f9cd3cb0d4e::t_95082f484dbf01 1-1642
+native/macos_nav_hud.swift
+  s_230f9cd3cb0d4e::t_897357dc3b4a9b 1-762
+package.json
+  s_230f9cd3cb0d4e::t_57a29b4573521a 1-20
+pnpm-lock.yaml
+  s_230f9cd3cb0d4e::t_7fc09ddf9b4548 1-789
+src/binaries.js
+  s_230f9cd3cb0d4e::t_a356d6e1c136fc 1-193
+src/server.js
+  s_230f9cd3cb0d4e::t_4bfd28a4e83544 1-353
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "acf8155d53d1221db57210cd10b81b6859dbc51c",
+  "prompts": {},
+  "sessions": {
+    "s_230f9cd3cb0d4e": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d90e1219cfferJhazaPUHC6VvW",
+        "model": "gemini-4-hydrogen"
+      },
+      "human_author": "antoniose <antoniose@ext.inditex.com>"
+    }
+  }
+}
