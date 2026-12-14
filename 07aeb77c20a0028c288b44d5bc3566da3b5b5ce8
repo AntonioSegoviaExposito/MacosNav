@@ -1,0 +1,21 @@
+README.md
+  s_118028b33784c7::t_adecaa402a91d8 3,5,37-42,47-48,54-57,59-63,65,67-68
+src/server.js
+  s_118028b33784c7::t_4ee9a5980b45a0 14-17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "07aeb77c20a0028c288b44d5bc3566da3b5b5ce8",
+  "prompts": {},
+  "sessions": {
+    "s_118028b33784c7": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d90f0f56affe1eU9tcFi6RHVl0",
+        "model": "gemini-4-hydrogen"
+      },
+      "human_author": "antoniose <antoniose@ext.inditex.com>"
+    }
+  }
+}
