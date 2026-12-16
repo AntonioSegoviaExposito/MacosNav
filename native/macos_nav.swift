@@ -8,6 +8,7 @@ import ImageIO
 import IOKit.ps
 import UniformTypeIdentifiers
 import Vision
+import ScreenCaptureKit
 
 let HUD_SOCKET_PATH = "/tmp/macos_nav_hud.sock"
 
@@ -57,7 +58,7 @@ func isHudAlive(_ reply: String?) -> Bool {
     return r.hasPrefix("ALIVE|")
 }
 
-func requireVisibleHUD() {
+func requireVisibleHUD(display: String? = nil) {
     let initial = hudSend("CHECK")
     if initial == "ABORT" {
         fputs("aborted: emergency stop (Esc x2) active\n", stderr)
@@ -74,7 +75,7 @@ func requireVisibleHUD() {
         fputs("BLOCKED: macos-nav-hud binary not found at \(hudPath). GUI actions are forbidden without the glowing border.\n", stderr)
         exit(2)
     }
-    _ = try? runProc(hudPath, ["start", "--bg"])
+    _ = try? runProc(hudPath, ["start", "--bg", "--display", display ?? "auto"])
 
     for _ in 0..<20 {
         let reply = hudSend("CHECK")
@@ -107,6 +108,7 @@ func hudStatus(_ phase: String, _ message: String) {
 // MARK: - Models
 
 struct WindowInfo: Codable {
+    var frame: CGRect { CGRect(x: x, y: y, width: w, height: h) }
     let wid: UInt32
     let pid: Int32
     let owner: String
@@ -137,6 +139,7 @@ struct ShotState: Codable {
     let logicalH: Double
     let pixelW: Int
     let pixelH: Int
+    let displayID: CGDirectDisplayID?
     let window: WindowInfo?
     let elements: [DetectedElement]
 }
@@ -298,44 +301,32 @@ func cursorPos() -> CGPoint {
     return CGEvent(source: nil)?.location ?? .zero
 }
 
-func findAppWindow(_ appName: String) -> WindowInfo? {
-    guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
-        return nil
-    }
-    let needle = appName.lowercased()
-    var best: WindowInfo? = nil
-    var bestArea: Double = 0
-
-    for item in list {
+// CGWindowList is front-to-back. The largest window may be behind a dialog.
+func visibleWindows() -> [WindowInfo] {
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    return list.compactMap { item in
         guard let owner = item[kCGWindowOwnerName as String] as? String,
-              owner.lowercased().contains(needle),
-              let layer = item[kCGWindowLayer as String] as? Int, layer == 0,
+              item[kCGWindowLayer as String] as? Int == 0,
               let wid = item[kCGWindowNumber as String] as? UInt32,
-              let boundsDict = item[kCGWindowBounds as String] as? NSDictionary,
-              let rect = CGRect(dictionaryRepresentation: boundsDict)
-        else { continue }
-
-        let w = Double(rect.width)
-        let h = Double(rect.height)
-        if w < 120 || h < 120 { continue }
-        let area = w * h
-        if area > bestArea {
-            bestArea = area
-            let title = (item[kCGWindowName as String] as? String) ?? ""
-            let pid = (item[kCGWindowOwnerPID as String] as? Int32) ?? 0
-            best = WindowInfo(
-                wid: wid,
-                pid: pid,
-                owner: owner,
-                title: title,
-                x: Double(rect.origin.x),
-                y: Double(rect.origin.y),
-                w: w,
-                h: h
-            )
-        }
+              let pid = item[kCGWindowOwnerPID as String] as? Int32,
+              let bounds = item[kCGWindowBounds as String] as? NSDictionary,
+              let rect = CGRect(dictionaryRepresentation: bounds), !rect.isEmpty
+        else { return nil }
+        return WindowInfo(wid: wid, pid: pid, owner: owner, title: item[kCGWindowName as String] as? String ?? "",
+                          x: rect.minX, y: rect.minY, w: rect.width, h: rect.height)
     }
-    return best
+}
+
+func windowAtPoint(_ point: CGPoint) -> WindowInfo? {
+    visibleWindows().first { $0.frame.contains(point) }
+}
+
+func findAppWindow(_ appName: String, exact: Bool = false) -> WindowInfo? {
+    let candidates = visibleWindows().filter { $0.w >= 120 && $0.h >= 80 }
+    if let match = candidates.first(where: { matchesLabel($0.owner, appName) }) { return match }
+    if exact || appName.isEmpty { return nil }
+    let partial = candidates.filter { $0.owner.localizedCaseInsensitiveContains(appName) }
+    return Set(partial.map { $0.pid }).count == 1 ? partial.first : nil
 }
 
 func focusApp(pid: Int32) {
@@ -352,9 +343,8 @@ func focusApp(pid: Int32) {
 }
 
 func focusApp(_ appName: String) {
-    let lower = appName.lowercased()
     if let running = NSWorkspace.shared.runningApplications.first(where: {
-        ($0.localizedName?.lowercased() == lower) || ($0.localizedName?.lowercased().contains(lower) == true)
+        matchesLabel($0.localizedName ?? "", appName)
     }), let bid = running.bundleIdentifier, !bid.isEmpty {
         _ = try? runProc("/usr/bin/open", ["-b", bid])
     } else {
@@ -401,7 +391,7 @@ func moveHuman(to target: CGPoint, duration: Double = 0.32) {
     }
 }
 
-func clickHuman(at pt: CGPoint, button: String = "left", count: Int = 1, duration: Double = 0.28) {
+func clickHuman(at pt: CGPoint, button: String = "left", count: Int = 1, duration: Double = 0.28, check: () -> Void = {}) {
     moveHuman(to: pt, duration: duration)
     usleep(UInt32(Double.random(in: 0.035...0.08) * 1_000_000))
 
@@ -409,6 +399,7 @@ func clickHuman(at pt: CGPoint, button: String = "left", count: Int = 1, duratio
         button == "right" ? (.rightMouseDown, .rightMouseUp, .right) : (.leftMouseDown, .leftMouseUp, .left)
 
     for c in 1...max(1, count) {
+        check()
         if let down = CGEvent(mouseEventSource: nil, mouseType: downType, mouseCursorPosition: pt, mouseButton: cgBtn) {
             down.setIntegerValueField(.mouseEventClickState, value: Int64(c))
             down.post(tap: .cghidEventTap)
@@ -458,9 +449,10 @@ func needsDirectUnicodePaste(_ text: String) -> Bool {
     return false
 }
 
-func typeHuman(_ text: String, wpm: Int = 220, usePaste: Bool = false, forceKeys: Bool = false) {
+func typeHuman(_ text: String, wpm: Int = 220, usePaste: Bool = false, forceKeys: Bool = false, check: () -> Void = {}) {
     let direct = usePaste || (!forceKeys && needsDirectUnicodePaste(text))
     if direct {
+        check()
         let pb = NSPasteboard.general
         let prev = pb.string(forType: .string)
         pb.clearContents()
@@ -477,6 +469,7 @@ func typeHuman(_ text: String, wpm: Int = 220, usePaste: Bool = false, forceKeys
 
     let baseDelay = 60.0 / Double(max(40, wpm) * 5)
     for ch in text {
+        check()
         if ch == "\n" {
             hotkey("enter")
             usleep(UInt32(baseDelay * 1_000_000))
@@ -501,18 +494,24 @@ func typeHuman(_ text: String, wpm: Int = 220, usePaste: Bool = false, forceKeys
     }
 }
 
-func hotkey(_ combo: String) {
-    let parts = combo.split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+func parseCombo(_ combo: String) -> (CGKeyCode, CGEventFlags)? {
+    let parts = combo.split(separator: "+", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
     var flags: CGEventFlags = []
     var keyName: String? = nil
     for p in parts {
         if let f = MOD_FLAGS[p] {
             flags.insert(f)
         } else {
+            guard keyName == nil else { return nil }
             keyName = p
         }
     }
-    guard let k = keyName, let kc = KEYCODES[k] else {
+    guard let k = keyName, let kc = KEYCODES[k] else { return nil }
+    return (kc, flags)
+}
+
+func hotkey(_ combo: String) {
+    guard let (kc, flags) = parseCombo(combo) else {
         fail("Unknown key combo: \(combo)")
     }
     if let down = CGEvent(keyboardEventSource: nil, virtualKey: kc, keyDown: true) {
@@ -526,19 +525,24 @@ func hotkey(_ combo: String) {
     }
 }
 
-func scrollHuman(dy: Int32, dx: Int32 = 0, steps: Int = 8, at pt: CGPoint? = nil) {
-    if let pt = pt {
-        moveHuman(to: pt, duration: 0.22)
-        usleep(30_000)
+func scrollHuman(dy: Int32, dx: Int32 = 0, steps: Int = 8, at pt: CGPoint? = nil,
+                 fast: Bool = false, check: () -> Void = {}) {
+    if let pt, hypot(cursorPos().x - pt.x, cursorPos().y - pt.y) > 1 {
+        moveHuman(to: pt, duration: fast ? 0.06 : 0.22)
+        usleep(15_000)
     }
-    let s = max(1, steps)
-    let stepY = dy / Int32(s)
-    let stepX = dx / Int32(s)
-    for _ in 0..<s {
-        if let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: stepY, wheel2: stepX, wheel3: 0) {
-            ev.post(tap: .cghidEventTap)
-        }
-        usleep(UInt32(Double.random(in: 0.02...0.045) * 1_000_000))
+    let count = min(max(1, steps), 100)
+    func portion(_ total: Int32, _ step: Int) -> Int32 {
+        Int32(Int(total) * (step + 1) / count - Int(total) * step / count)
+    }
+    for i in 0..<count {
+        check()
+        if let pt, fast, hypot(cursorPos().x - pt.x, cursorPos().y - pt.y) > 3 { fail("Pointer moved during scroll") }
+        guard let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                               wheel1: portion(dy, i), wheel2: portion(dx, i), wheel3: 0)
+        else { fail("Could not create scroll event") }
+        ev.post(tap: .cghidEventTap)
+        usleep(fast ? 12_000 : UInt32.random(in: 20_000...45_000))
     }
 }
 
@@ -575,7 +579,14 @@ func runOCR(on cgImage: CGImage, originX: Double, originY: Double, logicalW: Dou
     request.recognitionLanguages = ["en-US", "es-ES", "ja-JP"]
 
     let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-    try? handler.perform([request])
+    do {
+        try handler.perform([request])
+        // Vision can report success but return no regions on a text-heavy page.
+        if results.isEmpty && !fast {
+            request.recognitionLevel = .fast
+            try handler.perform([request])
+        }
+    } catch { fail("Vision OCR failed: \(error.localizedDescription)") }
     return results
 }
 
@@ -597,6 +608,12 @@ func axFrame(_ el: AXUIElement) -> CGRect? {
           AXUIElementCopyAttributeValue(el, kAXSizeAttribute as CFString, &sizeVal) == .success,
           let pVal = posVal, let sVal = sizeVal
     else { return nil }
+    return axRect(pVal, sVal)
+}
+
+func axRect(_ pVal: CFTypeRef, _ sVal: CFTypeRef) -> CGRect? {
+    guard CFGetTypeID(pVal) == AXValueGetTypeID(), CFGetTypeID(sVal) == AXValueGetTypeID()
+    else { return nil }
     var pt = CGPoint.zero
     var sz = CGSize.zero
     guard AXValueGetValue(pVal as! AXValue, .cgPoint, &pt),
@@ -615,78 +632,21 @@ func runAXIcons(
 ) -> [DetectedElement] {
     guard pid > 0, AXIsProcessTrusted() else { return [] }
     let appEl = AXUIElementCreateApplication(pid)
-    var winVal: AnyObject?
-    let root: AXUIElement
-    if AXUIElementCopyAttributeValue(appEl, kAXFocusedWindowAttribute as CFString, &winVal) == .success,
-       let w = winVal {
-        root = (w as! AXUIElement)
-    } else if AXUIElementCopyAttributeValue(appEl, kAXMainWindowAttribute as CFString, &winVal) == .success,
-              let w = winVal {
-        root = (w as! AXUIElement)
-    } else if AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &winVal) == .success,
-              let wins = winVal as? [AXUIElement], let first = wins.first {
-        root = first
-    } else {
-        return []
+    AXUIElementSetMessagingTimeout(appEl, 0.1)
+    guard let root = axChild(appEl, kAXFocusedWindowAttribute) ?? axChild(appEl, kAXMainWindowAttribute)
+    else { return [] }
+    let bounds = CGRect(x: originX, y: originY, width: logicalW, height: logicalH)
+    let ocrRects = existingOCR.map {
+        CGRect(x: $0.x - $0.w / 2, y: $0.y - $0.h / 2, width: $0.w, height: $0.h)
     }
-
-    let interestingRoles: Set<String> = [
-        "AXButton", "AXTextField", "AXSearchField", "AXComboBox", "AXCheckBox", "AXPopUpButton"
-    ]
-    let captureRect = CGRect(x: originX, y: originY, width: logicalW, height: logicalH)
-    let ocrRects: [CGRect] = existingOCR.map {
-        CGRect(x: Double($0.x) - Double($0.w) / 2.0, y: Double($0.y) - Double($0.h) / 2.0, width: Double($0.w), height: Double($0.h))
+    let controls = scanControls(root, in: bounds, budget: 0.22).items
+    return controls.compactMap { control in
+        let rect = control.frame
+        guard !ocrRects.contains(where: { $0.intersects(rect.insetBy(dx: 2, dy: 2)) }) else { return nil }
+        return DetectedElement(id: 0, text: control.label, source: "ax",
+                               x: Int(rect.midX.rounded()), y: Int(rect.midY.rounded()),
+                               w: Int(rect.width.rounded()), h: Int(rect.height.rounded()), confidence: 1)
     }
-
-    var found: [DetectedElement] = []
-    var seenRects: [CGRect] = []
-    var queue: [(AXUIElement, Int)] = [(root, 0)]
-    var idx = 0
-    let deadline = Date().timeIntervalSince1970 + 0.22
-    let maxNodes = 500
-    let maxDepth = 10
-
-    while idx < queue.count && idx < maxNodes && Date().timeIntervalSince1970 < deadline {
-        let (node, depth) = queue[idx]
-        idx += 1
-
-        if let role = axString(node, kAXRoleAttribute), interestingRoles.contains(role),
-           let frame = axFrame(node),
-           frame.width >= 14, frame.height >= 14, frame.width <= 700, frame.height <= 120,
-           captureRect.contains(CGPoint(x: frame.midX, y: frame.midY)) {
-            let label = axString(node, kAXDescriptionAttribute)
-                ?? axString(node, kAXTitleAttribute)
-                ?? axString(node, kAXHelpAttribute)
-            if let label = label, !label.isEmpty {
-                let overlapsOCR = ocrRects.contains { $0.intersects(frame.insetBy(dx: 2, dy: 2)) }
-                let overlapsSeen = seenRects.contains { $0.intersects(frame.insetBy(dx: 4, dy: 4)) }
-                if !overlapsOCR && !overlapsSeen {
-                    seenRects.append(frame)
-                    found.append(DetectedElement(
-                        id: 0,
-                        text: label,
-                        source: "ax",
-                        x: Int(frame.midX.rounded()),
-                        y: Int(frame.midY.rounded()),
-                        w: Int(frame.width.rounded()),
-                        h: Int(frame.height.rounded()),
-                        confidence: 1.0
-                    ))
-                }
-            }
-        }
-
-        if depth < maxDepth {
-            var childrenVal: AnyObject?
-            if AXUIElementCopyAttributeValue(node, kAXChildrenAttribute as CFString, &childrenVal) == .success,
-               let children = childrenVal as? [AXUIElement] {
-                for ch in children.prefix(40) {
-                    queue.append((ch, depth + 1))
-                }
-            }
-        }
-    }
-    return found
 }
 
 func mergeAndIndexElements(_ ocr: [DetectedElement], _ ax: [DetectedElement]) -> [DetectedElement] {
@@ -862,10 +822,9 @@ func renderAnnotatedImage(
 
 func saveState(_ state: ShotState, path: String) {
     let enc = JSONEncoder()
-    enc.outputFormatting = [.prettyPrinted]
-    if let data = try? enc.encode(state) {
-        try? data.write(to: URL(fileURLWithPath: path))
-    }
+    do {
+        try enc.encode(state).write(to: URL(fileURLWithPath: path), options: .atomic)
+    } catch { fail("Could not save shot state: \(error.localizedDescription)") }
 }
 
 func loadState(path: String) -> ShotState {
@@ -1211,11 +1170,12 @@ func printUsage() {
     print("""
     macos-nav — MacosNav native macOS GUI controller (Swift + Vision OCR + CoreGraphics)
 
+      run                                Read JSON workflow from stdin
       status [--app <name>]
       sys status
       sys set [--volume 0..100] [--mute true|false] [--brightness 0..100] [--wifi on|off] [--dark-mode true|false] [--clipboard <text>] [--notify <text>] [--sleep-display]
       focus [--app <name>]
-      shot [path=/tmp/macos_nav_shot.jpg] [--app <name>] [--display auto|external|builtin|1|2] [--no-grid] [--no-ocr] [--no-ax] [--fast-ocr] [--max-width 1400] [--quality 0.78] [--state <json>] [--json]
+      shot [path=/tmp/macos_nav_shot.jpg] [--app <name>] [--display auto|external|builtin|1|2] [--no-image] [--no-grid] [--no-ocr] [--no-ax] [--fast-ocr] [--max-width 1400] [--quality 0.78] [--state <json>] [--json]
       find <query> [--scroll] [--max-scrolls 5] [--app <name>] [--click] [--state <json>]
       move <x> <y> [--duration 0.32]
       click [<x> <y> | --id <N> | --text <query>] [--button left|right] [--count 1|2|3] [--duration 0.28] [--state <json>]
@@ -1228,7 +1188,35 @@ func printUsage() {
     """)
 }
 
-// MARK: - Main
+// ScreenCaptureKit returns a CGImage directly. No PNG round trip, cursor or HUD.
+func capture(_ win: WindowInfo?, display: DisplayInfo) async -> CGImage {
+    do {
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let filter: SCContentFilter
+        if let win {
+            guard let source = content.windows.first(where: { $0.windowID == win.wid && $0.owningApplication?.processID == win.pid }),
+                  sameFrame(source.frame, win.frame) else { fail("Window moved or closed during capture") }
+            filter = SCContentFilter(desktopIndependentWindow: source)
+        } else {
+            guard let source = content.displays.first(where: { $0.displayID == display.id })
+            else { fail("Target display disconnected") }
+            guard let reply = hudSend("CHECK"), isHudAlive(reply),
+                  let hudPID = reply.split(separator: "|").last.flatMap({ Int32($0) })
+            else { fail("HUD lost during capture") }
+            let excluded = content.windows.filter { $0.owningApplication?.processID == hudPID }
+            filter = SCContentFilter(display: source, excludingWindows: excluded)
+        }
+        let cfg = SCStreamConfiguration()
+        cfg.showsCursor = false
+        cfg.ignoreShadowsSingleWindow = true
+        let bounds = win?.frame ?? display.bounds
+        let scale = CGFloat(filter.pointPixelScale)
+        cfg.width = max(1, Int((bounds.width * scale).rounded()))
+        cfg.height = max(1, Int((bounds.height * scale).rounded()))
+        return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+    } catch { fail("ScreenCaptureKit failed: \(error.localizedDescription). Check Screen Recording permission.") }
+}
+
 func performShot(
     outPath: String,
     appName: String?,
@@ -1239,10 +1227,18 @@ func performShot(
     fastOcr: Bool,
     maxWidth: Int,
     quality: Double,
-    statePath: String
-) -> ShotState {
+    statePath: String,
+    includeImage: Bool = true,
+    pinned: WindowInfo? = nil,
+    pinnedDisplay: CGDirectDisplayID? = nil
+) async -> ShotState {
     var win: WindowInfo? = nil
-    if let name = appName, !name.isEmpty {
+    if let pinned {
+        guard let current = findAppWindow(pinned.owner, exact: true), current.wid == pinned.wid,
+              current.pid == pinned.pid, sameFrame(current.frame, pinned.frame)
+        else { fail("Window changed. Take a new shot.") }
+        win = current
+    } else if let name = appName, !name.isEmpty {
         win = findAppWindow(name)
         if win == nil {
             focusApp(name)
@@ -1256,6 +1252,10 @@ func performShot(
     if let win = win {
         let rect = CGRect(x: win.x, y: win.y, width: win.w, height: win.h)
         targetDisplay = displayContaining(rect: rect) ?? resolveDisplay(displaySpec)
+    } else if let pinnedDisplay {
+        guard let active = listDisplays().first(where: { $0.id == pinnedDisplay })
+        else { fail("Display disconnected. Take a new shot.") }
+        targetDisplay = active
     } else {
         targetDisplay = resolveDisplay(displaySpec)
     }
@@ -1266,53 +1266,34 @@ func performShot(
     let logicalW = win?.w ?? Double(targetDisplay.bounds.width)
     let logicalH = win?.h ?? Double(targetDisplay.bounds.height)
 
-    let rawTmp = "/tmp/macos_nav_raw_\(ProcessInfo.processInfo.processIdentifier).png"
-    defer { try? FileManager.default.removeItem(atPath: rawTmp) }
-
-    var scArgs = ["-x"]
-    if let win = win {
-        scArgs += ["-o", "-l", "\(win.wid)"]
-    } else {
-        scArgs += ["-D", "\(targetDisplay.index)"]
+    let cgImg = (runOcr || includeImage) ? await capture(win, display: targetDisplay) : nil
+    var ocrEls: [DetectedElement] = []
+    if runOcr, let cgImg {
+        ocrEls = runOCR(on: cgImg, originX: originX, originY: originY, logicalW: logicalW, logicalH: logicalH, fast: fastOcr)
     }
-    scArgs.append(rawTmp)
-    let (rc, scOut) = (try? runProc("/usr/sbin/screencapture", scArgs)) ?? (1, "failed to launch screencapture")
-    if rc != 0 { fail("screencapture failed: \(scOut)") }
-
-    guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: rawTmp) as CFURL, nil),
-          let cgImg = CGImageSourceCreateImageAtIndex(src, 0, nil)
-    else {
-        fail("Failed to load captured PNG")
-    }
-
-    let ocrEls = runOcr ? runOCR(on: cgImg, originX: originX, originY: originY, logicalW: logicalW, logicalH: logicalH, fast: fastOcr) : []
     let axPid = win?.pid ?? NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
     let axEls = runAx ? runAXIcons(pid: axPid, originX: originX, originY: originY, logicalW: logicalW, logicalH: logicalH, existingOCR: ocrEls) : []
     let elements = mergeAndIndexElements(ocrEls, axEls)
 
-    let (outW, outH) = renderAnnotatedImage(
-        source: cgImg,
-        originX: originX,
-        originY: originY,
-        logicalW: logicalW,
-        logicalH: logicalH,
-        elements: elements,
-        drawGrid: drawGrid,
-        drawBadges: runOcr || runAx,
-        maxWidth: maxWidth,
-        outPath: outPath,
-        jpegQuality: quality
-    )
+    var (outW, outH) = (0, 0)
+    if includeImage, let cgImg {
+        (outW, outH) = renderAnnotatedImage(
+            source: cgImg, originX: originX, originY: originY, logicalW: logicalW, logicalH: logicalH,
+            elements: elements, drawGrid: drawGrid, drawBadges: runOcr || runAx,
+            maxWidth: maxWidth, outPath: outPath, jpegQuality: quality
+        )
+    }
 
     let state = ShotState(
         timestamp: Date().timeIntervalSince1970,
-        imagePath: outPath,
+        imagePath: includeImage ? outPath : "",
         originX: originX,
         originY: originY,
         logicalW: logicalW,
         logicalH: logicalH,
         pixelW: outW,
         pixelH: outH,
+        displayID: targetDisplay.id,
         window: win,
         elements: elements
     )
@@ -1320,323 +1301,25 @@ func performShot(
     return state
 }
 
-let rawArgs = Array(CommandLine.arguments.dropFirst())
-if rawArgs.isEmpty || rawArgs.contains("-h") || rawArgs.contains("--help") {
-    printUsage()
-    exit(0)
+func checkWindow(_ window: WindowInfo, at point: CGPoint) {
+    guard isHudAlive(hudSend("CHECK")),
+          let hit = windowAtPoint(point), hit.wid == window.wid, hit.pid == window.pid,
+          sameFrame(hit.frame, window.frame),
+          let active = focusedWindow(pid: window.pid), let rect = axFrame(active),
+          sameFrame(rect, window.frame)
+    else { fail("HUD, focus or target changed. Inspect before continuing.") }
 }
 
-let cmd = rawArgs[0]
-let cli = CLI(Array(rawArgs.dropFirst()))
-let statePath = cli.opt("--state") ?? DEFAULT_STATE_PATH
-
-if cmd != "status" && cmd != "wait" && cmd != "sys" {
-    requireVisibleHUD()
+func uniqueMatch(_ elements: [DetectedElement], _ query: String) -> DetectedElement? {
+    let candidates = elements.filter { $0.text.localizedCaseInsensitiveContains(query) }
+    let exact = candidates.filter { matchesLabel($0.text, query) }
+    if exact.count == 1 { return exact.first }
+    return candidates.count == 1 ? candidates.first : nil
 }
 
-switch cmd {
-case "sys":
-    let sub = cli.positional.first ?? "status"
-    if sub == "status" {
-        let payload = getSystemStatus()
-        if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]),
-           let s = String(data: data, encoding: .utf8) {
-            print(s)
-        }
-    } else if sub == "set" {
-        var applied: [String] = []
-        if let volStr = cli.opt("--volume"), let vol = Int(volStr) {
-            let clamped = max(0, min(100, vol))
-            let (rc, out) = (try? runProc("/usr/bin/osascript", ["-e", "set volume output volume \(clamped)"])) ?? (1, "failed")
-            if rc != 0 { fail("volume failed: \(out)") }
-            applied.append("volume=\(clamped)")
-        }
-        if let muteStr = cli.opt("--mute")?.lowercased() {
-            let muted = (muteStr == "true" || muteStr == "1" || muteStr == "on")
-            let (rc, out) = (try? runProc("/usr/bin/osascript", ["-e", "set volume output muted \(muted ? "true" : "false")"])) ?? (1, "failed")
-            if rc != 0 { fail("mute failed: \(out)") }
-            applied.append("muted=\(muted)")
-        }
-        if let brStr = cli.opt("--brightness"), let br = Int(brStr) {
-            let clamped = max(0, min(100, br))
-            if !setDisplayBrightness(clamped) { fail("brightness failed (external display or unsupported)") }
-            applied.append("brightness=\(clamped)")
-        }
-        if let wifiStr = cli.opt("--wifi")?.lowercased(), wifiStr == "on" || wifiStr == "off" {
-            let iface = wifiInterface()
-            let (rc, out) = (try? runProc("/usr/sbin/networksetup", ["-setairportpower", iface, wifiStr])) ?? (1, "failed")
-            if rc != 0 { fail("wifi failed: \(out)") }
-            applied.append("wifi(\(iface))=\(wifiStr)")
-        }
-        if let dmStr = cli.opt("--dark-mode")?.lowercased() {
-            let dark = (dmStr == "true" || dmStr == "1" || dmStr == "on")
-            let (rc, out) = (try? runProc("/usr/bin/osascript", ["-e", "tell application \"System Events\" to tell appearance preferences to set dark mode to \(dark ? "true" : "false")"])) ?? (1, "failed")
-            if rc != 0 { fail("dark_mode failed: \(out)") }
-            applied.append("dark_mode=\(dark)")
-        }
-        if let clip = cli.opt("--clipboard") {
-            let pb = NSPasteboard.general
-            pb.clearContents()
-            pb.setString(clip, forType: .string)
-            applied.append("clipboard=(\(clip.count) chars)")
-        }
-        if let note = cli.opt("--notify") {
-            let safe = note.replacingOccurrences(of: "\"", with: "\\\"")
-            _ = try? runProc("/usr/bin/osascript", ["-e", "display notification \"\(safe)\" with title \"MacosNav\""])
-            applied.append("notified")
-        }
-        if let media = cli.opt("--media") {
-            if !sendMediaKey(media) { fail("Unknown media action: \(media) (use play_pause|next|previous)") }
-            applied.append("media=\(media)")
-        }
-        if cli.has("--sleep-display") {
-            _ = try? runProc("/usr/bin/pmset", ["displaysleepnow"])
-            applied.append("sleep_display")
-        }
-        if applied.isEmpty { fail("No settings provided to 'sys set'") }
-        print("APPLIED: " + applied.joined(separator: ", "))
-    } else {
-        fail("Usage: sys status | sys set [--volume N] [--mute true|false] [--brightness N] [--wifi on|off] [--dark-mode true|false] [--clipboard text] [--notify text] [--sleep-display]")
+func sameContent(_ previous: [DetectedElement], _ current: [DetectedElement]) -> Bool {
+    guard !previous.isEmpty, previous.count == current.count else { return false }
+    return zip(previous, current).allSatisfy {
+        $0.text == $1.text && abs($0.x - $1.x) <= 2 && abs($0.y - $1.y) <= 2
     }
-
-case "status":
-    let appName = cli.opt("--app") ?? "Zen"
-    let display = mainDisplayBounds()
-    let cur = cursorPos()
-    let win = findAppWindow(appName)
-    let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "unknown"
-    let payload: [String: Any] = [
-        "screen_capture": CGPreflightScreenCaptureAccess(),
-        "post_event": CGPreflightPostEventAccess(),
-        "accessibility": AXIsProcessTrusted(),
-        "display_logical": ["w": Int(display.width), "h": Int(display.height)],
-        "cursor": ["x": Int(cur.x.rounded()), "y": Int(cur.y.rounded())],
-        "frontmost_app": front,
-        "window": win.map { ["wid": $0.wid, "owner": $0.owner, "title": $0.title, "x": Int($0.x), "y": Int($0.y), "w": Int($0.w), "h": Int($0.h)] } ?? NSNull(),
-    ]
-    if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]),
-       let s = String(data: data, encoding: .utf8) {
-        print(s)
-    }
-
-case "focus":
-    let appName = cli.opt("--app") ?? "Zen"
-    focusApp(appName)
-
-
-case "shot":
-    let outPath = cli.positional.first ?? "/tmp/macos_nav_shot.jpg"
-    let maxWidth = Int(cli.opt("--max-width") ?? "1400") ?? 1400
-    let quality = Double(cli.opt("--quality") ?? "0.78") ?? 0.78
-    hudStatus("vision", "Capturing screen & running OCR...")
-    let state = performShot(
-        outPath: outPath,
-        appName: cli.opt("--app"),
-        displaySpec: cli.opt("--display"),
-        drawGrid: !cli.has("--no-grid"),
-        runOcr: !cli.has("--no-ocr"),
-        runAx: !cli.has("--no-ax"),
-        fastOcr: cli.has("--fast-ocr"),
-        maxWidth: maxWidth,
-        quality: quality,
-        statePath: statePath
-    )
-    hudStatus("thinking", "Thinking")
-    if cli.has("--json") {
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted]
-        if let data = try? enc.encode(state), let s = String(data: data, encoding: .utf8) {
-            print(s)
-        }
-    } else {
-        let bytes = (try? FileManager.default.attributesOfItem(atPath: outPath)[.size] as? Int) ?? 0
-        let kb = bytes / 1024
-        let targetDesc = state.window.map { "\($0.owner) [wid=\($0.wid)]" } ?? "Screen"
-        let axCount = state.elements.filter { $0.source == "ax" }.count
-        print("SHOT \(outPath) (\(state.pixelW)x\(state.pixelH), \(kb)KB) | \(targetDesc) logical=(\(Int(state.originX)),\(Int(state.originY)) \(Int(state.logicalW))x\(Int(state.logicalH))) | elements=\(state.elements.count) (ax_icons=\(axCount))")
-        for el in state.elements {
-            let tag = el.source == "ax" ? "[ax] " : ""
-            print("[\(el.id)] (\(el.x),\(el.y)) \(tag)\(el.text)")
-        }
-    }
-
-case "find":
-    guard let q = cli.positional.first?.lowercased(), !q.isEmpty else {
-        fail("Usage: find <query> [--scroll] [--max-scrolls 5] [--app <name>] [--click]")
-    }
-    let doScroll = cli.has("--scroll")
-    let maxScrolls = Int(cli.opt("--max-scrolls") ?? "5") ?? 5
-    let appName = cli.opt("--app")
-    var state: ShotState
-    if FileManager.default.fileExists(atPath: statePath) {
-        state = loadState(path: statePath)
-    } else {
-        state = performShot(outPath: "/tmp/macos_nav_shot.jpg", appName: appName, drawGrid: true, runOcr: true, runAx: true, fastOcr: false, maxWidth: 1400, quality: 0.78, statePath: statePath)
-    }
-
-    var matches = state.elements.filter { $0.text.lowercased().contains(q) }
-    if matches.isEmpty && doScroll {
-        let scrollCenter = CGPoint(x: state.originX + state.logicalW * 0.55, y: state.originY + state.logicalH * 0.55)
-        for step in 1...max(1, maxScrolls) {
-            scrollHuman(dy: -480, dx: 0, steps: 8, at: scrollCenter)
-            usleep(500_000)
-            state = performShot(
-                outPath: state.imagePath,
-                appName: appName ?? state.window?.owner,
-                drawGrid: true,
-                runOcr: true,
-                runAx: true,
-                fastOcr: false,
-                maxWidth: 1400,
-                quality: 0.78,
-                statePath: statePath
-            )
-            matches = state.elements.filter { $0.text.lowercased().contains(q) }
-            if !matches.isEmpty {
-                print("FOUND after \(step) scroll(s)")
-                break
-            }
-        }
-    }
-
-    if matches.isEmpty {
-        fail("No elements matching '\(q)'")
-    }
-    for m in matches {
-        let tag = m.source == "ax" ? "[ax] " : ""
-        print("[\(m.id)] (\(m.x),\(m.y)) \(tag)\(m.text)")
-    }
-    if cli.has("--click"), let first = matches.first {
-        hudStatus("action", "Clicking '\(first.text)'")
-        clickHuman(at: CGPoint(x: first.x, y: first.y))
-        print("CLICKED [\(first.id)] (\(first.x),\(first.y)) \(first.text)")
-    }
-case "move":
-    guard cli.positional.count >= 2,
-          let x = Double(cli.positional[0]),
-          let y = Double(cli.positional[1])
-    else { fail("Usage: move <x> <y> [--duration 0.32]") }
-    let dur = Double(cli.opt("--duration") ?? "0.32") ?? 0.32
-    hudStatus("action", "Moving cursor to (\(Int(x)),\(Int(y)))")
-    moveHuman(to: CGPoint(x: x, y: y), duration: dur)
-
-case "click":
-    let btn = cli.opt("--button") ?? "left"
-    let cnt = Int(cli.opt("--count") ?? "1") ?? 1
-    let dur = Double(cli.opt("--duration") ?? "0.28") ?? 0.28
-    var pt: CGPoint? = nil
-    var desc = ""
-
-    var targetPid: Int32 = 0
-    if let idStr = cli.opt("--id"), let id = Int(idStr) {
-        let state = loadState(path: statePath)
-        guard let el = state.elements.first(where: { $0.id == id }) else {
-            fail("Element id \(id) not found in \(statePath)")
-        }
-        pt = CGPoint(x: el.x, y: el.y)
-        desc = "[\(el.id)] '\(el.text)'"
-        targetPid = state.window?.pid ?? 0
-    } else if let query = cli.opt("--text")?.lowercased() {
-        let state = loadState(path: statePath)
-        guard let el = state.elements.first(where: { $0.text.lowercased().contains(query) }) else {
-            fail("No element matching '\(query)' in \(statePath)")
-        }
-        pt = CGPoint(x: el.x, y: el.y)
-        desc = "[\(el.id)] '\(el.text)'"
-        targetPid = state.window?.pid ?? 0
-    } else if cli.positional.count >= 2,
-              let x = Double(cli.positional[0]),
-              let y = Double(cli.positional[1]) {
-        pt = CGPoint(x: x, y: y)
-        desc = "(\(Int(x)),\(Int(y)))"
-    } else {
-        fail("Usage: click <x> <y> | click --id <N> | click --text <query>")
-    }
-
-    if let p = pt {
-        if targetPid > 0 { focusApp(pid: targetPid) }
-        hudStatus("action", "Clicking \(desc)")
-        clickHuman(at: p, button: btn, count: cnt, duration: dur)
-        print("CLICKED \(desc) at (\(Int(p.x)),\(Int(p.y)))")
-        hudStatus("thinking", "Thinking")
-    }
-
-case "drag":
-    guard cli.positional.count >= 4,
-          let x1 = Double(cli.positional[0]),
-          let y1 = Double(cli.positional[1]),
-          let x2 = Double(cli.positional[2]),
-          let y2 = Double(cli.positional[3])
-    else { fail("Usage: drag <x1> <y1> <x2> <y2> [--duration 0.45]") }
-    let dur = Double(cli.opt("--duration") ?? "0.45") ?? 0.45
-    hudStatus("action", "Dragging (\(Int(x1)),\(Int(y1))) → (\(Int(x2)),\(Int(y2)))")
-    dragHuman(from: CGPoint(x: x1, y: y1), to: CGPoint(x: x2, y: y2), duration: dur)
-
-case "type":
-    guard let text = cli.positional.first else { fail("Usage: type <text> [--wpm 220] [--direct|--paste] [--force-keys]") }
-    let wpm = Int(cli.opt("--wpm") ?? "220") ?? 220
-    let direct = cli.has("--direct") || cli.has("--paste")
-    let forceKeys = cli.has("--force-keys")
-    let preview = text.count > 36 ? String(text.prefix(36)) + "…" : text
-    hudStatus("typing", "Typing \"\(preview)\"")
-    typeHuman(text, wpm: wpm, usePaste: direct, forceKeys: forceKeys)
-    hudStatus("thinking", "Thinking")
-
-case "key":
-    guard let combo = cli.positional.first else { fail("Usage: key <combo>") }
-    hudStatus("action", "Pressing \(combo)")
-    hotkey(combo)
-    hudStatus("thinking", "Thinking")
-
-case "scroll":
-    guard let dyStr = cli.positional.first, let dy = Int32(dyStr) else {
-        fail("Usage: scroll <dy> [--dx 0] [--steps 8] [--at x,y]")
-    }
-    let dx = Int32(cli.opt("--dx") ?? "0") ?? 0
-    let steps = Int(cli.opt("--steps") ?? "8") ?? 8
-    var atPt: CGPoint? = nil
-    if let atStr = cli.opt("--at") {
-        let parts = atStr.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
-        if parts.count == 2 { atPt = CGPoint(x: parts[0], y: parts[1]) }
-    }
-    hudStatus("action", dy < 0 ? "Scrolling down..." : "Scrolling up...")
-    scrollHuman(dy: dy, dx: dx, steps: steps, at: atPt)
-    hudStatus("thinking", "Thinking")
-
-case "open":
-    guard let url = cli.positional.first else { fail("Usage: open <url> [--app Zen] [--same-tab] [--direct|--paste]") }
-    let appName = cli.opt("--app") ?? "Zen"
-    let targetDisplay = resolveDisplay(cli.opt("--display"))
-    hudSetDisplay(targetDisplay.id)
-    hudStatus("action", "Opening \(url)")
-    focusApp(appName)
-    if let win = findAppWindow(appName) {
-        moveWindowToDisplay(pid: win.pid, target: targetDisplay)
-        if cli.has("--same-tab") {
-            hotkey("cmd+l")
-            usleep(300_000)
-        } else {
-            hotkey("cmd+t")
-            usleep(600_000)
-        }
-    } else {
-        hotkey("cmd+n")
-        usleep(750_000)
-        if let win = findAppWindow(appName) {
-            moveWindowToDisplay(pid: win.pid, target: targetDisplay)
-        }
-        hotkey("cmd+l")
-        usleep(250_000)
-    }
-    typeHuman(url, wpm: 240, usePaste: cli.has("--direct") || cli.has("--paste"))
-    usleep(150_000)
-    hotkey("enter")
-    hudStatus("thinking", "Thinking")
-
-case "wait":
-    guard let secStr = cli.positional.first, let sec = Double(secStr) else { fail("Usage: wait <seconds>") }
-    usleep(UInt32(max(0, sec) * 1_000_000))
-
-default:
-    fail("Unknown command: \(cmd)")
 }

@@ -140,7 +140,6 @@ class GlowBorderView: NSView {
 
         updateLayerFrames()
         applyTheme(currentTheme)
-        startAnimations()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -181,6 +180,7 @@ class GlowBorderView: NSView {
     }
 
     func applyTheme(_ t: PhaseTheme) {
+        if topGlow.colors != nil && currentTheme.label == t.label { return }
         currentTheme = t
         let colors = featherColors(for: t.primary)
 
@@ -191,17 +191,6 @@ class GlowBorderView: NSView {
         leftGlow.colors = colors
         rightGlow.colors = colors
         CATransaction.commit()
-    }
-
-    private func startAnimations() {
-        let pulse = CABasicAnimation(keyPath: "opacity")
-        pulse.fromValue = 0.55
-        pulse.toValue = 1.0
-        pulse.duration = 1.1
-        pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        pulse.autoreverses = true
-        pulse.repeatCount = .infinity
-        layer?.add(pulse, forKey: "breathPulse")
     }
 }
 
@@ -387,6 +376,7 @@ class HUDController: NSObject, NSApplicationDelegate {
         displaySpec = spec
         let screen = resolveScreen(spec)
         let frame = screen.frame
+        guard window.frame != frame else { return }
         window.setFrame(frame, display: true)
         let pillWidth: CGFloat = 330
         let pillHeight: CGFloat = 86
@@ -492,7 +482,10 @@ class HUDController: NSObject, NSApplicationDelegate {
     private func startIdleTimer() {
         Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self = self else { return }
-            if Date().timeIntervalSince1970 - self.lastActivityTime > self.idleTimeout {
+            self.stateLock.lock()
+            let last = self.lastActivityTime
+            self.stateLock.unlock()
+            if Date().timeIntervalSince1970 - last > self.idleTimeout {
                 self.shutdown()
             }
         }
@@ -541,9 +534,8 @@ class HUDController: NSObject, NSApplicationDelegate {
         guard n > 0 else { return }
         buf[n] = 0
         let line = String(cString: buf).trimmingCharacters(in: .whitespacesAndNewlines)
-        lastActivityTime = Date().timeIntervalSince1970
-
         stateLock.lock()
+        lastActivityTime = Date().timeIntervalSince1970
         let isAborted = aborted
         let isVisible = borderVisible
         stateLock.unlock()

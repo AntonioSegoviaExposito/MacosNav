@@ -178,16 +178,26 @@ export function ensureBinaries() {
   return inflight;
 }
 
-export async function runBin(binPath, args = [], { timeoutMs = 45_000 } = {}) {
+export async function runBin(binPath, args = [], { timeoutMs = 45_000, input, signal } = {}) {
   try {
-    const { stdout, stderr } = await execFileAsync(binPath, args, {
+    const pending = execFileAsync(binPath, args, {
+      signal,
       timeout: timeoutMs,
       maxBuffer: 10 * 1024 * 1024,
     });
+    if (input !== undefined) {
+      // execFile may close stdin early on cancellation or a native validation error.
+      pending.child.stdin?.on('error', () => {}).end(input);
+    }
+    const { stdout, stderr } = await pending;
     const out = [stdout, stderr].filter(Boolean).join('\n').trim();
     return { ok: true, out };
   } catch (err) {
-    const out = [err.stdout, err.stderr, err.message].filter(Boolean).join('\n').trim();
+    // Node's default error includes argv (which can contain private text).
+    const reason = err.killed || err.signal || err.name === 'AbortError'
+      ? 'Interrupted. Inspect the UI before retrying.'
+      : `Native command failed (${err.code ?? 'unknown'})`;
+    const out = [err.stdout, err.stderr].filter(Boolean).join('\n').trim() || reason;
     return { ok: false, out };
   }
 }

@@ -15,11 +15,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Compile Swift binaries (arm64)
-        run: |
-          mkdir -p native/build
-          swiftc -O -target arm64-apple-macos14.0 native/macos_nav.swift -o native/build/macos-nav
-          swiftc -O -target arm64-apple-macos14.0 native/macos_nav_hud.swift -o native/build/macos-nav-hud
-          chmod +x native/build/macos-nav native/build/macos-nav-hud
+        run: make build
 
       - name: Package tarball and SHA-256 checksum
         run: |
