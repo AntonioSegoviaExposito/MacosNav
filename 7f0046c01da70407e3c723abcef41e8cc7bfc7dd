@@ -1,0 +1,43 @@
+Makefile
+  s_4d8e5cd1f7e8b3::t_bf1d5aa87a0c90 2,22
+README.md
+  s_4d8e5cd1f7e8b3::t_e38c4b3106d7b9 45,50-61,81,90,95,98,123
+docs/fluidez.md
+  s_4d8e5cd1f7e8b3::t_68f0edd834e42d 5-19,46
+native/Browser.swift
+  s_4d8e5cd1f7e8b3::t_b8074c77a75b3b 1-111
+native/Review.swift
+  s_4d8e5cd1f7e8b3::t_23f3925dc743f7 1-203
+native/Workflow.swift
+  s_4d8e5cd1f7e8b3::t_3ce338814dbbe2 22,25-26,70,115-117,142-167,189-217,225-227,229-232,268,282-299
+native/macos_nav.swift
+  s_4d8e5cd1f7e8b3::t_bd67cb246601dc 147-187,687-688,1189,1215,1229,1305-1307
+native/main.swift
+  s_4d8e5cd1f7e8b3::t_da7a182341860e 13,20-22,27,136,163-166,181,191,211,259,267-274,300-301,307-308,324-332,334-335,337-338,342-344
+package.json
+  s_4d8e5cd1f7e8b3::t_e78fa27fc76d7e 3
+src/binaries.js
+  s_4d8e5cd1f7e8b3::t_c37a7c9f716b15 1,4,13-16,80-86,114-115,117,119
+src/server.js
+  s_4d8e5cd1f7e8b3::t_7958c2a548bb0c 9,12,15-20,26,43-45,48-50,143,151,168-169,186-218,224,257,307,310,315-318,348,371,373-374,376-377,380-381,386,395,401-402,407,413
+tests/native/main.swift
+  s_4d8e5cd1f7e8b3::t_46f80a26c00e8d 2,80-139
+tests/server.test.js
+  s_4d8e5cd1f7e8b3::t_1b385dcd8b2867 62-63,115-193
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "7f0046c01da70407e3c723abcef41e8cc7bfc7dd",
+  "prompts": {},
+  "sessions": {
+    "s_4d8e5cd1f7e8b3": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d8174a12dffekLOKkuPcKDLubJ",
+        "model": "gemini-4-hydrogen"
+      },
+      "human_author": "antoniose <antoniose@ext.inditex.com>"
+    }
+  }
+}
