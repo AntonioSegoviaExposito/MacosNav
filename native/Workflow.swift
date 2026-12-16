@@ -19,9 +19,11 @@ struct Workflow: Decodable {
 
         var valid: Bool {
             let named = !(label?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            let hasValue = text.map { $0.utf8.count <= 32768 } ?? false
             switch action {
             case "press": return named
-            case "fill": return named && text != nil && text!.utf8.count <= 32768
+            case "fill": return named && hasValue
+            case "fill_focused": return label == nil && hasValue
             case "key": return combo.flatMap(parseCombo) != nil
             case "scroll": return dy != nil && dy != 0 && (-4000...4000).contains(dy!) && (x == nil) == (y == nil)
             case "wait_for": return named && (50...5000).contains(timeout_ms ?? 1500)
@@ -65,7 +67,7 @@ struct Control {
     let enabled: Bool
 
     var summary: String {
-        let name = String(label.prefix(100)).replacingOccurrences(of: "\n", with: " ")
+        let name = label.isEmpty ? "(unlabeled)" : String(label.prefix(100)).replacingOccurrences(of: "\n", with: " ")
         let flags = (focused ? " [focused]" : "") + (enabled ? "" : " [disabled]")
         return "\(role.dropFirst(2)) \(name) (\(Int(frame.midX)),\(Int(frame.midY)))\(flags)"
     }
@@ -110,8 +112,9 @@ func scanControls(_ root: AXUIElement, in bounds: CGRect, budget: Double) -> (it
         guard fieldRoles.contains(role) || buttonRoles.contains(role),
               args[3] as? String != "AXSecureTextField",
               let rect = frame, rect.width > 0, rect.height > 0,
-              visible.contains(CGPoint(x: rect.midX, y: rect.midY)),
-              let label = controlLabel(node) else { continue }
+              visible.contains(CGPoint(x: rect.midX, y: rect.midY)) else { continue }
+        let label = controlLabel(node) ?? ""
+        if label.isEmpty && !fieldRoles.contains(role) { continue }
         items.append(Control(node: node, role: role, label: label, frame: rect,
                              focused: args[6] as? Bool == true, enabled: args[7] as? Bool == true))
     }
@@ -136,7 +139,32 @@ func matchesLabel(_ actual: String, _ expected: String) -> Bool {
     actual.caseInsensitiveCompare(expected.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame
 }
 
-func runWorkflow(_ plan: Workflow) {
+// A delayed or ignored Tab must never replace the field we just filled.
+struct FieldFocus {
+    private var pendingTab = false
+    private var beforeTab: AXUIElement?
+    private var lastWritten: AXUIElement?
+
+    mutating func tab(from node: AXUIElement?) {
+        pendingTab = true
+        beforeTab = node
+    }
+
+    func canFill(_ node: AXUIElement) -> Bool {
+        if pendingTab {
+            guard let beforeTab, !CFEqual(beforeTab, node) else { return false }
+        }
+        return lastWritten.map { !CFEqual($0, node) } ?? true
+    }
+
+    mutating func didFill(_ node: AXUIElement) {
+        lastWritten = node
+        pendingTab = false
+        beforeTab = nil
+    }
+}
+
+func runWorkflow(_ plan: Workflow, scopePath: String?) {
     guard AXIsProcessTrusted() else { fail("Accessibility permission required") }
     guard let win = findAppWindow(plan.app, exact: true),
           plan.window_id == nil || plan.window_id == win.wid,
@@ -158,6 +186,35 @@ func runWorkflow(_ plan: Workflow) {
               let front = findAppWindow(win.owner, exact: true), front.wid == win.wid,
               sameFrame(front.frame, frame) else { stop("Focus or window geometry changed.") }
     }
+    let app = AXUIElementCreateApplication(win.pid)
+    AXUIElementSetMessagingTimeout(app, 0.12)
+    var focus = FieldFocus()
+
+    func fill(_ node: AXUIElement, text: String, requireFocus: Bool) {
+        var writable = DarwinBoolean(false)
+        let attr = kAXValueAttribute as CFString
+        guard let role = axString(node, kAXRoleAttribute), fieldRoles.contains(role),
+              axString(node, kAXSubroleAttribute) != "AXSecureTextField",
+              axFlag(node, "AXProtectedContent") != true, axFlag(node, kAXEnabledAttribute) == true,
+              AXUIElementIsAttributeSettable(node, attr, &writable) == .success, writable.boolValue
+        else { stop("Expected a writable, non-secure text field.") }
+        checkTarget()
+        if requireFocus {
+            guard let owner = axChild(node, kAXWindowAttribute), CFEqual(owner, root),
+                  let rect = axFrame(node), frame.contains(CGPoint(x: rect.midX, y: rect.midY)),
+                  let focused = axChild(app, kAXFocusedUIElementAttribute), CFEqual(focused, node),
+                  focus.canFill(node)
+            else { stop("Focus did not advance to a new editable field in this window.") }
+        }
+        guard AXUIElementSetAttributeValue(node, attr, text as CFString) == .success
+        else { stop("AX value write failed or timed out.") }
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(node, attr, &value) == .success,
+              value as? String == text else { stop("Field may have changed. Could not verify its value.") }
+        focus.didFill(node)
+    }
+
+    SearchScope(displayID: display.id, window: win).save(to: scopePath)
     hudSetDisplay(display.id)
     hudStatus("action", "Working in \(win.owner)")
     for step in plan.steps {
@@ -165,7 +222,14 @@ func runWorkflow(_ plan: Workflow) {
         switch step.action {
         case "key":
             guard CGPreflightPostEventAccess() else { stop("Keyboard access required.") }
+            if parseCombo(step.combo!)?.0 == KEYCODES["tab"] {
+                focus.tab(from: axChild(app, kAXFocusedUIElementAttribute))
+            }
             hotkey(step.combo!)
+        case "fill_focused":
+            guard let focused = axChild(app, kAXFocusedUIElementAttribute) else { stop("No focused field.") }
+            AXUIElementSetMessagingTimeout(focused, 0.12)
+            fill(focused, text: step.text!, requireFocus: true)
         case "scroll":
             let pt = CGPoint(x: step.x.map(Double.init) ?? frame.midX, y: step.y.map(Double.init) ?? frame.midY)
             guard CGPreflightPostEventAccess(), frame.contains(pt), display.bounds.contains(pt),
@@ -201,16 +265,7 @@ func runWorkflow(_ plan: Workflow) {
                 guard AXUIElementPerformAction(node, kAXPressAction as CFString) == .success
                 else { stop("AXPress failed or timed out.") }
             } else {
-                var writable = DarwinBoolean(false)
-                let attr = kAXValueAttribute as CFString
-                guard AXUIElementIsAttributeSettable(node, attr, &writable) == .success, writable.boolValue
-                else { stop("Field is read-only.") }
-                checkTarget()
-                guard AXUIElementSetAttributeValue(node, attr, step.text! as CFString) == .success
-                else { stop("AX value write failed or timed out.") }
-                var value: CFTypeRef?
-                guard AXUIElementCopyAttributeValue(node, attr, &value) == .success,
-                      value as? String == step.text else { stop("Field may have changed. Could not verify its value.") }
+                fill(node, text: step.text!, requireFocus: false)
             }
         default: stop("Invalid step.")
         }
@@ -223,4 +278,22 @@ func runWorkflow(_ plan: Workflow) {
     hudStatus("thinking", "Thinking")
     print("Completed \(completed)/\(plan.steps.count) | \(win.owner) wid=\(win.wid) display=\(display.index) | AX controls=\(final.items.count)\(final.partial || final.items.count > 60 ? " (partial)" : "")")
     for item in final.items.prefix(60) { print(item.summary) }
+}
+
+// Bind standalone key and type calls to the last inspected window. With only a
+// display snapshot, require keyboard focus on that display before sending input.
+func keyboardGuard(scope: SearchScope?) -> () -> Void {
+    guard let scope else { return {} }
+    let pinned = scope.resolveWindow()
+    guard let pid = pinned?.pid ?? NSWorkspace.shared.frontmostApplication?.processIdentifier,
+          let window = focusedWindow(pid: pid), let frame = axFrame(window),
+          pinned.map({ sameFrame($0.frame, frame) }) ?? true,
+          displayContaining(rect: frame)?.id == scope.displayID else {
+        fail("Keyboard target changed. Inspect the focused window first.")
+    }
+    return {
+        guard isHudAlive(hudSend("CHECK")), let current = focusedWindow(pid: pid), CFEqual(window, current) else {
+            fail("Keyboard focus changed or HUD stopped. Inspect before continuing.")
+        }
+    }
 }

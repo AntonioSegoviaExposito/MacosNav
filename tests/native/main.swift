@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Foundation
 
 func valid(_ steps: String) -> Bool {
@@ -76,3 +77,63 @@ if CommandLine.arguments.contains("--benchmark") {
                                  outPath: file.path, jpegQuality: 0.72)
     }
 }
+
+precondition(valid(#"{"action":"fill_focused","text":"City"},{"action":"key","combo":"tab"},{"action":"fill_focused","text":"Country"}"#))
+precondition(!valid(#"{"action":"fill_focused","label":"wrong","text":"a"}"#))
+precondition(!valid(#"{"action":"fill_focused"}"#))
+// Identity checks only. No messages are sent to these AX objects.
+let original = AXUIElementCreateApplication(getpid())
+let other = AXUIElementCreateSystemWide()
+var fieldFocus = FieldFocus()
+precondition(fieldFocus.canFill(original))
+fieldFocus.didFill(original)
+precondition(!fieldFocus.canFill(original))
+fieldFocus.tab(from: nil)
+precondition(!fieldFocus.canFill(other))
+fieldFocus.tab(from: original)
+precondition(!fieldFocus.canFill(original))
+precondition(fieldFocus.canFill(other))
+
+let testWindow = WindowInfo(wid: 23, pid: 99, owner: "App", title: "private window title", x: 2, y: 4, w: 900, h: 600)
+let scopeFile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+defer { try? FileManager.default.removeItem(at: scopeFile) }
+SearchScope(displayID: 987, window: testWindow).save(to: scopeFile.path)
+let pinned = SearchScope.load(from: scopeFile.path)!
+precondition(pinned.displayID == 987 && pinned.matches(testWindow))
+precondition(!pinned.matches(WindowInfo(wid: 24, pid: 99, owner: "App", title: "", x: 2, y: 4, w: 900, h: 600)))
+let serialized = try String(contentsOf: scopeFile, encoding: .utf8)
+precondition(!serialized.contains(testWindow.title))
+SearchScope(displayID: 321, window: nil).save(to: scopeFile.path)
+let screen = SearchScope.load(from: scopeFile.path)!
+precondition(screen.wid == nil && screen.displayID == 321)
+
+precondition(webURL("https://example.org/docs?item=50#more") != nil)
+precondition(webURL("http://localhost:3000/") != nil)
+for bad in ["", "file:///tmp/example", "https://", "example.org", "https://a\nhttps://b"] {
+    precondition(webURL(bad) == nil)
+}
+
+func row(_ name: String, _ y: Int) -> ReviewRow { ReviewRow(text: name, x: 50, y: y) }
+let first = [row("Menu", 10), row("One", 50), row("Two", 100), row("Three", 150)]
+let second = [row("Menu", 10), row("Two", 50), row("Three", 100), row("Four", 150)]
+var report = ReviewReport(up: false, maxCharacters: 1000)
+report.add(first, controls: ["Link Details"], partial: false)
+report.add(second, controls: ["Link Details", "Button More"], partial: true)
+precondition(report.body == "\n[v1]\nMenu\nOne\nTwo\nThree\n[v2]\nFour")
+precondition(report.navigation == ["[v1] Link Details", "[v2] Button More"])
+precondition(report.navigationPartial)
+precondition(report.render(reason: "scroll limit").contains("PARTIAL"))
+report.add(second, controls: [], partial: false)
+report.add(second, controls: [], partial: false)
+precondition(report.unchanged == 2 && report.render(reason: "unchanged").contains("End unconfirmed"))
+var backwards = ReviewReport(up: true, maxCharacters: 1000)
+backwards.add(second, controls: [], partial: false)
+backwards.add(first, controls: [], partial: false)
+precondition(backwards.body.hasSuffix("[v2]\nOne"))
+var clipped = ReviewReport(up: false, maxCharacters: 12)
+clipped.add(first, controls: [], partial: false)
+precondition(clipped.truncated && clipped.body.count == 12)
+let table = ReviewRow.rows([element("Row 1", 10), element("Row 2", 40),
+    DetectedElement(id: 4, text: "123", source: "ocr", x: 60, y: 11, w: 60, h: 20, confidence: 1)])
+precondition(table.map { $0.text } == ["Row 1 | 123", "Row 2"])
+print("Review, focus, browser URL and session scope tests passed")

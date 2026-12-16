@@ -1,5 +1,5 @@
 SWIFTC = swiftc -O -target arm64-apple-macos14.0
-NAV_SOURCES = native/main.swift native/macos_nav.swift native/Workflow.swift
+NAV_SOURCES = native/main.swift native/macos_nav.swift native/Workflow.swift native/Review.swift native/Browser.swift
 
 .PHONY: build test run
 build: native/build/macos-nav native/build/macos-nav-hud
@@ -19,7 +19,7 @@ test: build native/build/native-tests
 	native/build/native-tests
 	node --test
 
-native/build/native-tests: tests/native/main.swift native/macos_nav.swift native/Workflow.swift
+native/build/native-tests: tests/native/main.swift native/macos_nav.swift native/Workflow.swift native/Review.swift native/Browser.swift
 	@mkdir -p native/build
 	$(SWIFTC) $^ -o $@
 

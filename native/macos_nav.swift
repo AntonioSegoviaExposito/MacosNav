@@ -144,6 +144,47 @@ struct ShotState: Codable {
     let elements: [DetectedElement]
 }
 
+// An input invalidates coordinates and OCR, but a subsequent search still needs
+// to know which display/window to observe. Keep no title or screen contents here.
+struct SearchScope: Codable {
+    let displayID: CGDirectDisplayID
+    let pid: Int32?
+    let wid: UInt32?
+
+    init(displayID: CGDirectDisplayID, window: WindowInfo?) {
+        self.displayID = displayID
+        pid = window?.pid
+        wid = window?.wid
+    }
+
+    func save(to path: String?) {
+        guard let path else { return }
+        do {
+            try JSONEncoder().encode(self).write(to: URL(fileURLWithPath: path), options: .atomic)
+        } catch { fail("Unable to save the search target.") }
+    }
+
+    static func load(from path: String?) -> SearchScope? {
+        guard let path, FileManager.default.fileExists(atPath: path) else { return nil }
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+              let target = try? JSONDecoder().decode(Self.self, from: data),
+              (target.pid == nil) == (target.wid == nil) else { fail("Invalid search target. Take a new shot.") }
+        return target
+    }
+
+    func matches(_ window: WindowInfo) -> Bool {
+        window.pid == pid && window.wid == wid
+    }
+
+    func resolveWindow() -> WindowInfo? {
+        guard wid != nil else { return nil }
+        guard let window = visibleWindows().first(where: matches) else {
+            fail("Previous window unavailable. Specify a new target.")
+        }
+        return window
+    }
+}
+
 // MARK: - Keycodes & Modifiers
 
 let MOD_FLAGS: [String: CGEventFlags] = [
@@ -643,7 +684,8 @@ func runAXIcons(
     return controls.compactMap { control in
         let rect = control.frame
         guard !ocrRects.contains(where: { $0.intersects(rect.insetBy(dx: 2, dy: 2)) }) else { return nil }
-        return DetectedElement(id: 0, text: control.label, source: "ax",
+        let name = control.label.isEmpty ? "(unlabeled \(control.role.dropFirst(2)))" : control.label
+        return DetectedElement(id: 0, text: name, source: "ax",
                                x: Int(rect.midX.rounded()), y: Int(rect.midY.rounded()),
                                w: Int(rect.width.rounded()), h: Int(rect.height.rounded()), confidence: 1)
     }
@@ -1144,7 +1186,7 @@ struct CLI {
         let valueOpts: Set<String> = [
             "--app", "--display", "--max-width", "--quality", "--state", "--duration",
             "--button", "--count", "--id", "--text", "--wpm", "--dx", "--steps", "--at",
-            "--max-scrolls",
+            "--max-scrolls", "--scope", "--max-chars", "--direction", "--window-id",
             "--volume", "--mute", "--brightness", "--wifi", "--dark-mode", "--clipboard", "--notify", "--media"
         ]
         while i < raw.count {
@@ -1170,6 +1212,7 @@ func printUsage() {
     print("""
     macos-nav — MacosNav native macOS GUI controller (Swift + Vision OCR + CoreGraphics)
 
+      review --app <name> [--window-id N] [--max-scrolls 6] [--direction up|down] [--at x,y] [--max-chars 12000]
       run                                Read JSON workflow from stdin
       status [--app <name>]
       sys status
@@ -1183,7 +1226,7 @@ func printUsage() {
       type <text> [--wpm 220] [--direct|--paste] [--force-keys]
       key <combo>                         (e.g. cmd+l, cmd+t, enter, esc, tab, backspace, up/down)
       scroll <dy> [--dx 0] [--steps 8] [--at x,y]
-      open <url> [--app Zen] [--same-tab] [--direct|--paste]
+      open <url> [--app Zen] [--same-tab]
       wait <seconds>
     """)
 }
@@ -1258,6 +1301,9 @@ func performShot(
         targetDisplay = active
     } else {
         targetDisplay = resolveDisplay(displaySpec)
+    }
+    if let pinnedDisplay, pinnedDisplay != targetDisplay.id {
+        fail("Target changed displays. Take a new shot.")
     }
     hudSetDisplay(targetDisplay.id)
 

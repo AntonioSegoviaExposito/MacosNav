@@ -59,7 +59,8 @@ test('a form uses one native process and stdin, with strict plan validation', as
   assert.ok((await call('macos_run', { ...args, steps: Array(13).fill(args.steps[0]) })).isError);
   const entries = await events();
   assert.deepEqual(entries.map(e => e.phase), ['start', 'end']);
-  assert.deepEqual(entries[0].args, ['run']);
+  assert.deepEqual(entries[0].args.slice(0, 2), ['run', '--scope']);
+  assert.equal(entries[0].args.length, 3);
   assert.deepEqual(entries[0].plan, args);
 });
 
@@ -110,4 +111,83 @@ test('the real Swift binary rejects a bad final step before starting the HUD or 
   ] });
   assert.ok(result.isError);
   assert.match(result.content[0].text, /Invalid workflow/);
+});
+
+test('the MCP exposes bounded reviews, paired coordinates and guidance for partial coverage', async t => {
+  const { call, client, events } = await fixture(t);
+  assert.match(client.getInstructions(), /Continue partial reads/);
+  assert.equal(client.getServerVersion().version, JSON.parse(await readFile('package.json')).version);
+  const args = { app: 'Test', window_id: 22, max_scrolls: 8, direction: 'up', x: -1200, y: 305 };
+  assert.ok((await call('macos_review', { ...args, max_scrolls: 16 })).isError);
+  assert.ok((await call('macos_review', { app: 'Test', x: 120 })).isError);
+  assert.equal((await call('macos_review', args)).content[0].text, 'OK');
+  const shot = await call('macos_shot', { app: 'Test', include_image: false });
+  assert.match(shot.content[0].text, /one viewport only/);
+  await call('macos_scroll', { dy: -360 });
+  await call('macos_find', { query: 'Details', scroll: true, direction: 'up' });
+  const calls = (await events()).filter(e => e.phase === 'start').map(e => e.args);
+  assert.deepEqual(calls.map(a => a[0]), ['review', 'shot', 'scroll', 'find']);
+  assert.deepEqual(calls[0].slice(1, -2), ['--app', 'Test', '--window-id', '22', '--direction', 'up', '--max-scrolls', '8', '--at', '-1200,305']);
+  const scope = a => a[a.indexOf('--scope') + 1];
+  assert.equal(scope(calls[0]), scope(calls[1]));
+  assert.equal(scope(calls[1]), scope(calls[3]));
+  assert.ok(calls[3].includes('up'));
+});
+
+test('URLs are dispatched to a browser, never blindly typed as navigation', async t => {
+  const { call, events } = await fixture(t);
+  const url = 'https://example.org/page';
+  assert.ok((await call('macos_open', { url: 'file:///tmp/foo' })).isError);
+  assert.ok((await call('macos_type', { text: url })).isError);
+  await call('macos_open', { url, app: 'Safari' });
+  await call('macos_type', { text: url, url_as_text: true });
+  const calls = (await events()).filter(e => e.phase === 'start').map(e => e.args);
+  assert.deepEqual(calls.map(a => a[0]), ['open-url', 'type']);
+  assert.deepEqual(calls[0].slice(1, 4), [url, '--app', 'Safari']);
+});
+
+test('an unlabeled form is delivered in one request without exposing values on argv', async t => {
+  const { call, events } = await fixture(t);
+  const steps = [{ action: 'fill_focused', text: 'Test field' }, { action: 'key', combo: 'tab' },
+    { action: 'fill_focused', text: 'Test city' }];
+  assert.equal((await call('macos_run', { app: 'Test', steps })).content[0].text, 'OK');
+  const [entry] = await events();
+  assert.deepEqual(entry.plan.steps, steps);
+  assert.ok(!entry.args.includes('Test city'));
+});
+
+test('an older cached binary cannot satisfy a new MCP version', async t => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'nav-install-'));
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const run = promisify(execFile);
+  const asset = 'macos-nav-darwin-arm64.tar.gz';
+  await run('/usr/bin/tar', ['-czf', path.join(tmp, asset), '-C', 'native/build', 'macos-nav', 'macos-nav-hud']);
+  const script = `
+    import { ensureBinaries, version } from './src/binaries.js';
+    import { createHash } from 'node:crypto';
+    import { mkdir, readFile, writeFile } from 'node:fs/promises';
+    import assert from 'node:assert/strict';
+    const root = process.env.TMPDIR + '/macos-nav';
+    const previous = root + '/v1.1.0';
+    await mkdir(previous, {recursive:true});
+    for (const name of ['macos-nav','macos-nav-hud']) await writeFile(previous + '/' + name, '', {mode:0o700});
+    await writeFile(root + '/latest.json', JSON.stringify({tag:'v1.1.0',checkedAt:Date.now()}));
+    const archive = await readFile(process.env.TMPDIR + '/${asset}');
+    const hash = createHash('sha256').update(archive).digest('hex');
+    let calls = 0;
+    globalThis.fetch = async url => {
+      calls++;
+      assert.ok(url.includes('/releases/download/v' + version + '/'));
+      return new Response(url.endsWith('checksums.txt') ? hash + '  ${asset}' : archive);
+    };
+    const pair = await ensureBinaries();
+    assert.equal(pair.dir, root + '/v' + version);
+    assert.equal((await ensureBinaries()).nav, pair.nav);
+    assert.equal(calls, 2);
+  `;
+  await run(process.execPath, ['--input-type=module', '-e', script], {
+    env: { ...process.env, TMPDIR: tmp, MACOS_NAV_BIN_DIR: '' },
+  });
 });

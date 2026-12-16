@@ -10,17 +10,21 @@ if rawArgs.isEmpty || rawArgs.contains("-h") || rawArgs.contains("--help") {
 let cmd = rawArgs[0]
 let cli = CLI(Array(rawArgs.dropFirst()))
 let statePath = cli.opt("--state") ?? DEFAULT_STATE_PATH
+let scopePath = cli.opt("--scope")
 
 if !["status", "wait", "sys", "run"].contains(cmd) {
     requireVisibleHUD(display: cli.opt("--display"))
 }
 
 switch cmd {
+case "review":
+    await review(cli)
+
 case "run":
     guard let plan = Workflow.decode(FileHandle.standardInput.readDataToEndOfFile())
     else { fail("Invalid workflow. Check steps, shortcuts and wait limits.") }
     requireVisibleHUD()
-    runWorkflow(plan)
+    runWorkflow(plan, scopePath: scopePath)
 
 case "sys":
     let sub = cli.positional.first ?? "status"
@@ -129,6 +133,7 @@ case "shot":
         statePath: statePath,
         includeImage: !cli.has("--no-image")
     )
+    if let did = state.displayID { SearchScope(displayID: did, window: state.window).save(to: scopePath) }
     hudStatus("thinking", "Thinking")
     if cli.has("--json") {
         let enc = JSONEncoder()
@@ -154,10 +159,11 @@ case "shot":
 case "find":
     guard let query = cli.positional.first, !query.isEmpty else { fail("Provide a search string") }
     let limit = cli.has("--scroll") ? min(20, max(1, Int(cli.opt("--max-scrolls") ?? "5") ?? 5)) : 0
-    let previous = FileManager.default.fileExists(atPath: statePath) ? loadState(path: statePath) : nil
     let inherit = cli.opt("--app") == nil && cli.opt("--display") == nil
-    let display = inherit ? previous?.displayID : nil
-    let initial = inherit ? previous?.window : nil
+    let previous = inherit && FileManager.default.fileExists(atPath: statePath) ? loadState(path: statePath) : nil
+    let scope = inherit && previous == nil ? SearchScope.load(from: scopePath) : nil
+    let display = previous?.displayID ?? scope?.displayID
+    let initial = previous?.window ?? scope?.resolveWindow()
     func observe(_ pinned: WindowInfo?, _ did: CGDirectDisplayID?) async -> ShotState {
         await performShot(outPath: "", appName: cli.opt("--app"), displaySpec: cli.opt("--display"),
                           drawGrid: false, runOcr: true, runAx: true, fastOcr: cli.has("--fast-ocr"),
@@ -172,6 +178,7 @@ case "find":
     } else {
         state = await observe(initial, display)
     }
+    if let did = state.displayID { SearchScope(displayID: did, window: state.window).save(to: scopePath) }
     var matches = state.elements.filter { $0.text.localizedCaseInsensitiveContains(query) }
     let center = CGPoint(x: state.originX + state.logicalW * 0.55, y: state.originY + state.logicalH * 0.55)
     var unchanged = 0
@@ -181,7 +188,7 @@ case "find":
         else { fail("No visible scroll target or input permission") }
         while matches.isEmpty && scrolls < limit {
             let before = state
-            scrollHuman(dy: -480, steps: 4, at: center, fast: true) {
+            scrollHuman(dy: cli.opt("--direction") == "up" ? 480 : -480, steps: 4, at: center, fast: true) {
                 checkWindow(target, at: center)
             }
             scrolls += 1
@@ -201,7 +208,7 @@ case "find":
         print("[\(m.id)] (\(m.x),\(m.y)) \(m.text)")
     }
     if cli.has("--click") {
-        guard let match = uniqueMatch(matches, query) else { fail("Ambiguous match. Inspect and choose an ID.") }
+        guard let match = uniqueMatch(matches, query) else { fail("Ambiguous match. Take a new shot and choose an ID.") }
         let point = CGPoint(x: match.x, y: match.y)
         let target = state.window ?? windowAtPoint(point)
         hudStatus("action", "Clicking match")
@@ -249,6 +256,7 @@ case "click":
     } else if cli.positional.count >= 2,
               let x = Double(cli.positional[0]),
               let y = Double(cli.positional[1]) {
+        target = SearchScope.load(from: scopePath)?.resolveWindow()
         pt = CGPoint(x: x, y: y)
         desc = "(\(Int(x)),\(Int(y)))"
     } else {
@@ -256,7 +264,14 @@ case "click":
     }
 
     if let p = pt {
-        if let target { focusApp(pid: target.pid) }
+        if let scope = SearchScope.load(from: scopePath) {
+            guard CGDisplayBounds(scope.displayID).contains(p) else { fail("Click outside last display. Take a new shot.") }
+        }
+        if let target {
+            guard target.frame.contains(p) else { fail("Click outside last window. Take a new shot.") }
+            focusApp(pid: target.pid)
+            checkWindow(target, at: p)
+        }
         hudStatus("action", "Clicking \(desc)")
         clickHuman(at: p, button: btn, count: cnt, duration: dur) {
             if let target { checkWindow(target, at: p) }
@@ -282,12 +297,15 @@ case "type":
     let direct = cli.has("--direct") || cli.has("--paste")
     let forceKeys = cli.has("--force-keys")
     hudStatus("typing", "Typing \(text.count) characters")
-    typeHuman(text, wpm: wpm, usePaste: direct, forceKeys: forceKeys)
+    let check = keyboardGuard(scope: SearchScope.load(from: scopePath))
+    typeHuman(text, wpm: wpm, usePaste: direct, forceKeys: forceKeys, check: check)
     hudStatus("thinking", "Thinking")
 
 case "key":
     guard let combo = cli.positional.first else { fail("Usage: key <combo>") }
     hudStatus("action", "Pressing \(combo)")
+    let check = keyboardGuard(scope: SearchScope.load(from: scopePath))
+    check()
     hotkey(combo)
     hudStatus("thinking", "Thinking")
 
@@ -303,47 +321,26 @@ case "scroll":
         if parts.count == 2 { atPt = CGPoint(x: parts[0], y: parts[1]) }
     }
     hudStatus("action", dy < 0 ? "Scrolling down..." : "Scrolling up...")
-    scrollHuman(dy: dy, dx: dx, steps: steps, at: atPt)
+    let scope = SearchScope.load(from: scopePath)
+    let target = scope?.resolveWindow()
+    if let scope {
+        let bounds = CGDisplayBounds(scope.displayID)
+        let pane = bounds.intersection(target?.frame ?? bounds)
+        guard !pane.isEmpty, !pane.isNull else { fail("Scroll target moved. Take a new shot.") }
+        if atPt == nil {
+            let cursor = cursorPos()
+            atPt = pane.contains(cursor) ? cursor : CGPoint(x: pane.midX, y: pane.midY)
+        }
+        guard let point = atPt, pane.contains(point) else { fail("Scroll outside last target.") }
+        if let target { checkWindow(target, at: point) }
+    }
+    scrollHuman(dy: dy, dx: dx, steps: steps, at: atPt) {
+        if let target { checkWindow(target, at: cursorPos()) }
+    }
     hudStatus("thinking", "Thinking")
 
-case "open":
-    guard let url = cli.positional.first else { fail("Usage: open <url> [--app Zen] [--same-tab] [--direct|--paste]") }
-    let appName = cli.opt("--app") ?? "Zen"
-    let targetDisplay = resolveDisplay(cli.opt("--display"))
-    hudSetDisplay(targetDisplay.id)
-    hudStatus("action", "Opening URL in \(appName)")
-    focusApp(appName)
-    guard let browser = NSWorkspace.shared.frontmostApplication,
-          let name = browser.localizedName, matchesLabel(name, appName) || findAppWindow(appName)?.pid == browser.processIdentifier
-    else { fail("Browser not focused. No URL entered.") }
-    if let win = findAppWindow(appName), win.pid == browser.processIdentifier {
-        moveWindowToDisplay(pid: win.pid, target: targetDisplay)
-        if cli.has("--same-tab") {
-            hotkey("cmd+l")
-            usleep(300_000)
-        } else {
-            hotkey("cmd+t")
-            usleep(600_000)
-        }
-    } else {
-        hotkey("cmd+n")
-        usleep(750_000)
-        guard let win = findAppWindow(appName), win.pid == browser.processIdentifier,
-              focusedWindow(pid: win.pid) != nil else { fail("New browser window not focused.") }
-        moveWindowToDisplay(pid: win.pid, target: targetDisplay)
-        hotkey("cmd+l")
-        usleep(250_000)
-    }
-    guard let selected = focusedWindow(pid: browser.processIdentifier) else { fail("Browser lost focus.") }
-    func checkBrowser() {
-        guard let current = focusedWindow(pid: browser.processIdentifier), CFEqual(selected, current),
-              isHudAlive(hudSend("CHECK")) else { fail("Browser focus or HUD changed.") }
-    }
-    typeHuman(url, wpm: 240, usePaste: cli.has("--direct") || cli.has("--paste"), check: checkBrowser)
-    usleep(150_000)
-    checkBrowser()
-    hotkey("enter")
-    hudStatus("thinking", "Thinking")
+case "open", "open-url":
+    await openBrowser(cli, scopePath: scopePath)
 
 case "wait":
     guard let secStr = cli.positional.first, let sec = Double(secStr) else { fail("Usage: wait <seconds>") }

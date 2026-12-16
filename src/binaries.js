@@ -1,6 +1,7 @@
+import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -9,8 +10,10 @@ const execFileAsync = promisify(execFile);
 
 const REPO = process.env.MACOS_NAV_REPO || 'AntonioSegoviaExposito/MacosNav';
 const CACHE_ROOT = path.join(os.tmpdir(), 'macos-nav');
-const META_PATH = path.join(CACHE_ROOT, 'latest.json');
-const CHECK_TTL_MS = 60 * 60 * 1000; // 1 hour
+export const version = createRequire(import.meta.url)('../package.json').version;
+// The JS tool contract and Swift CLI ship together. A stale 'latest' cache can
+// otherwise silently run commands with an older set of focus safeguards.
+const TAG = `v${version}`;
 
 let inflight = null;
 
@@ -30,52 +33,6 @@ async function hasValidPair(dir) {
     return { nav, hud, dir };
   }
   return null;
-}
-
-async function readMeta() {
-  try {
-    return JSON.parse(await readFile(META_PATH, 'utf8'));
-  } catch {
-    return null;
-  }
-}
-
-async function findAnyCached() {
-  try {
-    const entries = await readdir(CACHE_ROOT, { withFileTypes: true });
-    const dirs = entries
-      .filter((e) => e.isDirectory() && e.name.startsWith('v'))
-      .map((e) => e.name)
-      .sort()
-      .reverse();
-    for (const d of dirs) {
-      const pair = await hasValidPair(path.join(CACHE_ROOT, d));
-      if (pair) return pair;
-    }
-  } catch {
-    // ignore
-  }
-  return null;
-}
-
-async function fetchLatestTag() {
-  const headers = {
-    Accept: 'application/vnd.github+json',
-    'User-Agent': 'macos-nav-mcp',
-  };
-  if (process.env.GITHUB_TOKEN) {
-    headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-  }
-  const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
-    headers,
-    signal: AbortSignal.timeout(10_000),
-  });
-  if (!res.ok) {
-    throw new Error(`GitHub releases API returned HTTP ${res.status}`);
-  }
-  const json = await res.json();
-  if (!json.tag_name) throw new Error('Latest release missing tag_name');
-  return String(json.tag_name);
 }
 
 async function downloadAndVerify(tag) {
@@ -120,8 +77,13 @@ async function downloadAndVerify(tag) {
     await chmod(navStage, 0o755);
     await chmod(hudStage, 0o755);
 
-    await rm(targetDir, { recursive: true, force: true });
-    await rename(stageDir, targetDir);
+    try {
+      await rename(stageDir, targetDir);
+    } catch (err) {
+      // Another MCP session may have finished installing this tag first.
+      if (!(await hasValidPair(targetDir))) throw err;
+      await rm(stageDir, { recursive: true, force: true });
+    }
   } catch (err) {
     await rm(stageDir, { recursive: true, force: true });
     throw err;
@@ -149,23 +111,12 @@ async function resolveBinaries() {
     return local;
   }
 
-  const meta = await readMeta();
-  if (meta?.tag && Date.now() - (meta.checkedAt || 0) < CHECK_TTL_MS) {
-    const cached = await hasValidPair(path.join(CACHE_ROOT, meta.tag));
-    if (cached) return cached;
-  }
-
+  const existing = await hasValidPair(path.join(CACHE_ROOT, TAG));
+  if (existing) return existing;
   try {
-    const latestTag = await fetchLatestTag();
-    const existing = await hasValidPair(path.join(CACHE_ROOT, latestTag));
-    const pair = existing || (await downloadAndVerify(latestTag));
-    await mkdir(CACHE_ROOT, { recursive: true });
-    await writeFile(META_PATH, JSON.stringify({ tag: latestTag, checkedAt: Date.now() }));
-    return pair;
+    return await downloadAndVerify(TAG);
   } catch (err) {
-    const fallback = await findAnyCached();
-    if (fallback) return fallback;
-    throw new Error(`Could not obtain MacosNav binaries from GitHub Releases (${REPO}): ${err.message}`);
+    throw new Error(`Could not obtain MacosNav ${TAG} from GitHub Releases (${REPO}): ${err.message}`);
   }
 }
 

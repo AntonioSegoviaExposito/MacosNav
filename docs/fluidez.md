@@ -2,6 +2,21 @@
 
 El harness mantiene el objetivo, decide qué hacer y pide confirmación cuando corresponda. Swift ejecuta una secuencia finita de acciones explícitas y devuelve qué ocurrió. No hace falta un modelo adicional, una clave de API ni un proceso que grabe el escritorio continuamente.
 
+## Problemas y respuestas en la versión 1.2
+
+| Problema observado | Qué hace MacosNav | Qué debe comprobar el agente |
+|---|---|---|
+| Abre una URL en la ventana equivocada | `macos_open` entrega la URL HTTP(S) a un navegador registrado mediante NSWorkspace. `macos_type` requiere `url_as_text: true` para escribir una URL sola. | La página se ha cargado y corresponde al destino. La aceptación por macOS solo confirma el envío. |
+| Se queda en la primera pantalla | `macos_review` inspecciona la vista inicial y hace hasta seis desplazamientos por defecto. Indica la posición inicial si AX la expone, el motivo de parada y los límites de lectura. | Si queda contenido anterior, puede leer hacia arriba. Si se alcanza el límite, puede continuar desde la última vista. |
+| Omite pestañas, enlaces o paneles | El informe enumera candidatos de navegación detectados por Accesibilidad y la vista donde aparecieron. Se pueden indicar coordenadas para un panel concreto. | Elegir las secciones pertinentes y revisar cada una. El servidor no abre enlaces ni ejecuta botones indiscriminadamente. |
+| Se equivoca de ventana o monitor | Se conserva el identificador del monitor, proceso y ventana aunque caduquen los IDs de los elementos. El teclado comprueba el foco si hay un destino previo. | Al cambiar de ventana intencionadamente, inspeccionar el destino nuevo. Varias pestañas pueden compartir la misma ventana. |
+| Se pierde al rellenar formularios | `macos_run` agrupa hasta 12 pasos, comprueba el valor de cada campo escrito y permite `fill_focused` tras Tab. Rechaza repetir la escritura sobre el campo anterior en ese modo. | Que el orden de tabulación corresponda al formulario y la aplicación haya aceptado los datos. |
+| Piensa entre cada scroll o repite clics | La búsqueda y la revisión ejecutan bucles locales acotados. El MCP devuelve texto agrupado, controles y señales de progreso. | Un estancamiento también puede indicar que el cursor está sobre otro panel. Inspeccionarlo antes de seguir. |
+| Parpadea o envía imágenes innecesarias | Se mantiene el borde de seguridad sin pulsación continua, se reutiliza su socket y se captura en memoria. Las revisiones no generan JPEG. | Pedir una imagen para resolver dudas visuales o contenido que Vision haya omitido. |
+| Mezcla binarios de distintas versiones | El cliente obtiene la pareja Swift de su misma versión, con suma SHA-256, sin consultar la API de releases. | Reiniciar una sesión que aún mantenga un servidor anterior si se quiere usar la versión nueva. |
+
+El MCP decide cómo ejecutar cada operación y qué evidencia devolver. El agente conserva la decisión de continuar. Una parada por dos vistas sin cambios no demuestra que se haya llegado al final. El reconocimiento puede omitir texto, y la deduplicación de cabeceras y filas solapadas es aproximada.
+
 ## Dónde se perdía tiempo
 
 En la revisión inicial `07aeb77`, cada llamada gráfica ejecutaba un proceso para consultar el HUD y otro para la acción. Swift ya comprobaba el HUD por socket. Un formulario con tres campos podía requerir seis turnos para clicar y escribir, más los turnos de inspección. La escritura normal a 220 palabras por minuto añade unos 80 ms por carácter según las pausas del código. La latencia de cada decisión del modelo se suma a todo eso.
@@ -28,7 +43,7 @@ La ventana se elegía por superficie. El control del teclado podía estar en un 
 4. Si la app dibuja controles sin etiquetas, pasar a `macos_shot` con `include_image: false` o pedir imagen para inspección visual. El modo `fast_ocr: true` es opcional. Para buscar solo controles AX se pueden desactivar tanto el OCR como la imagen.
 5. Tras una interrupción, inspeccionar el estado antes de repetir. Un fallo de verificación puede ocurrir después de que una app haya aceptado la entrada. Cerrar el HUD con `macos_hud_stop`.
 
-El aislamiento de capturas y la cola de acciones corresponden a cada proceso MCP. El ratón, el teclado y el HUD se comparten en macOS. Evita usar dos agentes simultáneamente. Los clics por coordenadas y las herramientas individuales de teclado siguen dependiendo del foco del escritorio.
+El aislamiento de capturas y la cola de acciones corresponden a cada proceso MCP. El ratón, el teclado y el HUD se comparten en macOS. Evita usar dos agentes simultáneamente. Un clic por coordenadas no identifica por sí solo el contenido de una página. Si no hay un destino previo, el teclado usa la ventana activa.
 
 ## Medición y siguiente decisión
 
