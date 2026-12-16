@@ -1,6 +1,6 @@
 {
   "name": "macos-nav",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "MCP server for native macOS human-like GUI automation (Vision OCR, AXUIElement, CoreGraphics, CoreAudio) with a glowing HUD overlay",
   "type": "module",
   "bin": "src/server.js",
