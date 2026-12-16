@@ -1,0 +1,33 @@
+README.md
+  s_4d8e5cd1f7e8b3::t_c9fa1d088c1085 53,55-57,60,67,71,92,99
+native/Browser.swift
+  s_4d8e5cd1f7e8b3::t_8d8aaeb4d1da9e 11-27,80-81,88-89,95,99,110
+native/macos_nav.swift
+  s_4d8e5cd1f7e8b3::t_7355d4cc1dbf96 367-371,392-395,1178,1238
+native/main.swift
+  s_4d8e5cd1f7e8b3::t_9846929005aeb4 94,106,115
+package.json
+  s_4d8e5cd1f7e8b3::t_439b75a3a9a072 3
+src/server.js
+  s_4d8e5cd1f7e8b3::t_3e4047504d7cce 18-19,172,195,229,370,372,376,380,398
+tests/native/main.swift
+  s_4d8e5cd1f7e8b3::t_5d7f7ec3b37957 110-117
+tests/server.test.js
+  s_4d8e5cd1f7e8b3::t_072a4ca419c395 137-143,147-148,151-153,180,183,201-213
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "5824a21489c2d35851e8fe8927d80bc5d087f03b",
+  "prompts": {},
+  "sessions": {
+    "s_4d8e5cd1f7e8b3": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d8174a12dffekLOKkuPcKDLubJ",
+        "model": "gemini-4-hydrogen"
+      },
+      "human_author": "antoniose <antoniose@ext.inditex.com>"
+    }
+  }
+}
