@@ -1,0 +1,43 @@
+.github/workflows/release.yml
+  s_cd3c22c8164109::t_a264b33ee667b7 18
+Makefile
+  s_cd3c22c8164109::t_86948839dd9efc 1-28
+README.md
+  s_cd3c22c8164109::t_a39b554759f321 7-8,52-73,78,90-106,109
+docs/fluidez.md
+  s_cd3c22c8164109::t_75583614c078f9 1-39
+native/Workflow.swift
+  s_cd3c22c8164109::t_8f1910ad418747 1-226
+native/macos_nav.swift
+  s_cd3c22c8164109::t_cae79ef923355f 11,61,78,111,142,304-307,309,311-316,318-329,347,394,402,452,455,472,497-498,505,509-514,528-545,582-589,611-616,635-648,825-827,1173,1178,1191-1219,1230-1234,1236-1241,1255-1258,1269-1272,1278-1285,1289,1296,1304-1310,1313-1317,1320-1323
+native/macos_nav_hud.swift
+  s_cd3c22c8164109::t_bc8ced5d6b5402 183,379,485-488,538
+native/main.swift
+  s_cd3c22c8164109::t_dcce53bbdcf926 1-354
+package.json
+  s_cd3c22c8164109::t_957fbe53316ba1 8
+src/binaries.js
+  s_cd3c22c8164109::t_03de65d149bb69 181,183-184,188-192,196-200
+src/server.js
+  s_cd3c22c8164109::t_29e456842d9c6b 4-5,18-20,24-31,37-48,50-75,78-81,137,142-177,191,201-202,207-208,213,222-224,255,277,293,315,341,351,353-354,356,359,362,365-366,370,426
+tests/native/main.swift
+  s_cd3c22c8164109::t_d650a6681c4a3e 1-78
+tests/server.test.js
+  s_cd3c22c8164109::t_e5cffd2ebaff8a 1-113
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "1939e5d784aa0a70190962314318bbacc9e00fa1",
+  "prompts": {},
+  "sessions": {
+    "s_cd3c22c8164109": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d8937fa6dffetVabZAabtt2lEo",
+        "model": "gemini-4-hydrogen"
+      },
+      "human_author": "antoniose <antoniose@ext.inditex.com>"
+    }
+  }
+}
