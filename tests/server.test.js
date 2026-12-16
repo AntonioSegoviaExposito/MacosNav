@@ -134,16 +134,23 @@ test('the MCP exposes bounded reviews, paired coordinates and guidance for parti
   assert.ok(calls[3].includes('up'));
 });
 
-test('URLs are dispatched to a browser, never blindly typed as navigation', async t => {
-  const { call, events } = await fixture(t);
+test('URL navigation always uses the system default, even with stale client arguments', async t => {
+  const { call, events, client } = await fixture(t);
+  const { tools } = await client.listTools();
+  const open = tools.find(tool => tool.name === 'macos_open');
+  assert.equal(open.inputSchema.properties.app, undefined);
+  assert.match(open.description, /macOS default browser/);
+  assert.match(client.getInstructions(), /default_browser/);
   const url = 'https://example.org/page';
   assert.ok((await call('macos_open', { url: 'file:///tmp/foo' })).isError);
   assert.ok((await call('macos_type', { text: url })).isError);
-  await call('macos_open', { url, app: 'Safari' });
+  await call('macos_open', { url });
+  await call('macos_open', { url, app: 'Safari', same_tab: true });
   await call('macos_type', { text: url, url_as_text: true });
   const calls = (await events()).filter(e => e.phase === 'start').map(e => e.args);
-  assert.deepEqual(calls.map(a => a[0]), ['open-url', 'type']);
-  assert.deepEqual(calls[0].slice(1, 4), [url, '--app', 'Safari']);
+  assert.deepEqual(calls.map(a => a[0]), ['open-url', 'open-url', 'type']);
+  assert.deepEqual(calls[0].slice(0, -2), ['open-url', url]);
+  assert.deepEqual(calls[1].slice(0, -2), ['open-url', url, '--same-tab']);
 });
 
 test('an unlabeled form is delivered in one request without exposing values on argv', async t => {
@@ -170,10 +177,10 @@ test('an older cached binary cannot satisfy a new MCP version', async t => {
     import { mkdir, readFile, writeFile } from 'node:fs/promises';
     import assert from 'node:assert/strict';
     const root = process.env.TMPDIR + '/macos-nav';
-    const previous = root + '/v1.1.0';
+    const previous = root + '/v1.2.0';
     await mkdir(previous, {recursive:true});
     for (const name of ['macos-nav','macos-nav-hud']) await writeFile(previous + '/' + name, '', {mode:0o700});
-    await writeFile(root + '/latest.json', JSON.stringify({tag:'v1.1.0',checkedAt:Date.now()}));
+    await writeFile(root + '/latest.json', JSON.stringify({tag:'v1.2.0',checkedAt:Date.now()}));
     const archive = await readFile(process.env.TMPDIR + '/${asset}');
     const hash = createHash('sha256').update(archive).digest('hex');
     let calls = 0;
@@ -190,4 +197,17 @@ test('an older cached binary cannot satisfy a new MCP version', async t => {
   await run(process.execPath, ['--input-type=module', '-e', script], {
     env: { ...process.env, TMPDIR: tmp, MACOS_NAV_BIN_DIR: '' },
   });
+});
+
+test('web follow-ups can select the default browser without guessing a name', async t => {
+  const { call, events } = await fixture(t);
+  const app = 'default_browser';
+  await call('macos_shot', { app, include_image: false });
+  await call('macos_find', { app, query: 'Inbox' });
+  await call('macos_review', { app, window_id: 73 });
+  await call('macos_run', { app, window_id: 73, steps: [] });
+  const calls = (await events()).filter(e => e.phase === 'start');
+  assert.deepEqual(calls.map(e => e.args[0]), ['shot', 'find', 'review', 'run']);
+  for (const {args} of calls.slice(0, 3)) assert.equal(args[args.indexOf('--app') + 1], app);
+  assert.deepEqual(calls[3].plan, { app, window_id: 73, steps: [] });
 });

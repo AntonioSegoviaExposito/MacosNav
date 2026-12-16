@@ -364,6 +364,11 @@ func windowAtPoint(_ point: CGPoint) -> WindowInfo? {
 
 func findAppWindow(_ appName: String, exact: Bool = false) -> WindowInfo? {
     let candidates = visibleWindows().filter { $0.w >= 120 && $0.h >= 80 }
+    if appName == DefaultBrowser.alias {
+        guard let browser = DefaultBrowser.resolve() else { return nil }
+        let pids = Set(NSRunningApplication.runningApplications(withBundleIdentifier: browser.bundleID).map { $0.processIdentifier })
+        return candidates.first { pids.contains($0.pid) }
+    }
     if let match = candidates.first(where: { matchesLabel($0.owner, appName) }) { return match }
     if exact || appName.isEmpty { return nil }
     let partial = candidates.filter { $0.owner.localizedCaseInsensitiveContains(appName) }
@@ -384,7 +389,10 @@ func focusApp(pid: Int32) {
 }
 
 func focusApp(_ appName: String) {
-    if let running = NSWorkspace.shared.runningApplications.first(where: {
+    if appName == DefaultBrowser.alias {
+        guard let browser = DefaultBrowser.resolve() else { fail("No default web browser found in macOS.") }
+        _ = try? runProc("/usr/bin/open", ["-a", browser.url.path])
+    } else if let running = NSWorkspace.shared.runningApplications.first(where: {
         matchesLabel($0.localizedName ?? "", appName)
     }), let bid = running.bundleIdentifier, !bid.isEmpty {
         _ = try? runProc("/usr/bin/open", ["-b", bid])
@@ -1167,6 +1175,7 @@ func getSystemStatus() -> [String: Any] {
             "memory_gb": Int((Double(pi.physicalMemory) / 1_073_741_824.0).rounded()),
             "disk_free_gb": diskFreeGB,
             "frontmost_app": front,
+            "default_browser": DefaultBrowser.resolve()?.name ?? NSNull(),
             "running_apps": runningApps,
         ],
     ]
@@ -1226,7 +1235,7 @@ func printUsage() {
       type <text> [--wpm 220] [--direct|--paste] [--force-keys]
       key <combo>                         (e.g. cmd+l, cmd+t, enter, esc, tab, backspace, up/down)
       scroll <dy> [--dx 0] [--steps 8] [--at x,y]
-      open <url> [--app Zen] [--same-tab]
+      open <url> [--same-tab]           Use the macOS default web browser
       wait <seconds>
     """)
 }

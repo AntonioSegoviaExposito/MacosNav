@@ -107,6 +107,14 @@ SearchScope(displayID: 321, window: nil).save(to: scopeFile.path)
 let screen = SearchScope.load(from: scopeFile.path)!
 precondition(screen.wid == nil && screen.displayID == 321)
 
+// Read Launch Services only. Do not open a browser or change the user's settings.
+let registered = NSWorkspace.shared.urlForApplication(toOpen: URL(string: "https://example.org/")!)
+let browser = DefaultBrowser.resolve()
+precondition(browser?.url == registered)
+precondition(browser?.bundleID == registered.flatMap { Bundle(url: $0)?.bundleIdentifier })
+if let window = findAppWindow(DefaultBrowser.alias, exact: true) {
+    precondition(browser != nil && NSRunningApplication(processIdentifier: window.pid)?.bundleIdentifier == browser?.bundleID)
+}
 precondition(webURL("https://example.org/docs?item=50#more") != nil)
 precondition(webURL("http://localhost:3000/") != nil)
 for bad in ["", "file:///tmp/example", "https://", "example.org", "https://a\nhttps://b"] {

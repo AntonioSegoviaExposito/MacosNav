@@ -91,7 +91,7 @@ case "sys":
     }
 
 case "status":
-    let appName = cli.opt("--app") ?? "Zen"
+    let appName = cli.opt("--app") ?? DefaultBrowser.alias
     let display = mainDisplayBounds()
     let cur = cursorPos()
     let win = findAppWindow(appName)
@@ -103,6 +103,7 @@ case "status":
         "display_logical": ["w": Int(display.width), "h": Int(display.height)],
         "cursor": ["x": Int(cur.x.rounded()), "y": Int(cur.y.rounded())],
         "frontmost_app": front,
+        "default_browser": DefaultBrowser.resolve()?.name ?? NSNull(),
         "window": win.map { ["wid": $0.wid, "owner": $0.owner, "title": $0.title, "x": Int($0.x), "y": Int($0.y), "w": Int($0.w), "h": Int($0.h)] } ?? NSNull(),
     ]
     if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]),
@@ -111,7 +112,7 @@ case "status":
     }
 
 case "focus":
-    let appName = cli.opt("--app") ?? "Zen"
+    let appName = cli.opt("--app") ?? DefaultBrowser.alias
     focusApp(appName)
 
 

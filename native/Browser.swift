@@ -8,20 +8,24 @@ func webURL(_ raw: String) -> URL? {
     return url
 }
 
-func browserApplication(_ requested: String?) -> URL? {
-    // Use the generic HTTPS handler list, not a site-specific Universal Link.
-    let probe = URL(string: "https://example.com/")!
-    let ws = NSWorkspace.shared
-    let matches = ws.urlsForApplications(toOpen: probe).filter { url in
-        let bundle = Bundle(url: url)
-        let names = [url.deletingPathExtension().lastPathComponent,
-                     bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String,
-                     bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String,
-                     bundle?.bundleIdentifier]
-        return names.compactMap { $0 }.contains { matchesLabel($0, requested ?? "Zen") }
+struct DefaultBrowser {
+    static let alias = "default_browser"
+    let url: URL
+    let bundleID: String
+
+    var name: String {
+        NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first?.localizedName
+            ?? url.deletingPathExtension().lastPathComponent
     }
-    if matches.count == 1 { return matches[0] }
-    return requested == nil ? ws.urlForApplication(toOpen: probe) : nil
+
+    // Resolve on each command. Looking up a generic web URL avoids site-specific
+    // Universal Links and does not open a page or make a network request.
+    static func resolve() -> DefaultBrowser? {
+        let probe = URL(string: "https://example.com/")!
+        guard let url = NSWorkspace.shared.urlForApplication(toOpen: probe),
+              let id = Bundle(url: url)?.bundleIdentifier else { return nil }
+        return DefaultBrowser(url: url, bundleID: id)
+    }
 }
 
 func browserWindow(_ pid: pid_t) -> WindowInfo? {
@@ -73,27 +77,26 @@ func openInCurrentTab(_ url: URL, pid: pid_t) async {
 
 func openBrowser(_ cli: CLI, scopePath: String?) async {
     guard let raw = cli.positional.first, let url = webURL(raw) else { fail("Provide an absolute HTTP(S) URL.") }
-    guard let application = browserApplication(cli.opt("--app")),
-          let bundleID = Bundle(url: application)?.bundleIdentifier else {
-        fail("Browser not found or ambiguous. Use its exact installed name or bundle ID.")
+    guard let target = DefaultBrowser.resolve() else {
+        fail("No default web browser found in macOS. No URL opened.")
     }
     let display = resolveDisplay(cli.opt("--display"))
     hudSetDisplay(display.id)
     hudStatus("action", "Opening in browser")
     let browser: NSRunningApplication
     if cli.has("--same-tab") {
-        guard let active = NSWorkspace.shared.frontmostApplication, active.bundleIdentifier == bundleID else {
-            fail("Requested browser is not focused. No input sent. Use same_tab=false.")
+        guard let active = NSWorkspace.shared.frontmostApplication, active.bundleIdentifier == target.bundleID else {
+            fail("The macOS default browser is not focused. No input sent. Use same_tab=false.")
         }
         browser = active
         await openInCurrentTab(url, pid: active.processIdentifier)
     } else {
         do {
-            browser = try await NSWorkspace.shared.open([url], withApplicationAt: application,
+            browser = try await NSWorkspace.shared.open([url], withApplicationAt: target.url,
                                                         configuration: NSWorkspace.OpenConfiguration())
         } catch { fail("macOS could not open the URL in that browser.") }
     }
-    guard browser.bundleIdentifier == bundleID else { fail("Unexpected URL handler. Inspect before continuing.") }
+    guard browser.bundleIdentifier == target.bundleID else { fail("Unexpected URL handler. Inspect before continuing.") }
     let pid = browser.processIdentifier
     for _ in 0..<40 {
         try? await Task.sleep(nanoseconds: 75_000_000)
@@ -104,7 +107,7 @@ func openBrowser(_ cli: CLI, scopePath: String?) async {
         SearchScope(displayID: actual.id, window: window).save(to: scopePath)
         hudSetDisplay(actual.id)
         hudStatus("thinking", "Thinking")
-        print("URL dispatched | \(window.owner) wid=\(window.wid) display=\(actual.index). Page load unverified. Use macos_review for a review or macos_shot for a specific control.")
+        print("URL dispatched | \(window.owner) wid=\(window.wid) display=\(actual.index). Page load unverified. Continue with app=default_browser and window_id=\(window.wid).")
         return
     }
     fail("URL dispatched but browser focus unconfirmed. Inspect before reopening.")
