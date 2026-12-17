@@ -36,6 +36,19 @@ function textRes(text, isError = false) {
   return { content: [{ type: 'text', text }], ...(isError ? { isError: true } : {}) };
 }
 
+// Tool hints so clients can tell reads from input and confirm accordingly.
+// destructiveHint is true wherever an action may submit, send or overwrite something.
+const HUD_HINTS = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+const INPUT_HINTS = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
+const NAVIGATE_HINTS = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true };
+
+// Native output reports the window the action ended in as `wid=<n>`.
+function windowRes(text, isError = false) {
+  const wid = /\bwid=(\d+)/.exec(text)?.[1];
+  return { ...textRes(text, isError), ...(isError ? {} : { structuredContent: wid ? { window_id: Number(wid) } : {} }) };
+}
+const windowOutput = { window_id: z.number().int().positive().optional().describe('Window ID to pin in follow-up calls, when reported') };
+
 function nativeCommand(bin, signal) {
   return async (argv, options) => {
     const command = argv[0];
@@ -98,6 +111,7 @@ register(
   'macos_hud_start',
   {
     title: 'Start MacosNav HUD',
+    annotations: HUD_HINTS,
     description: 'Start the glowing screen-border HUD overlay and bottom-right status pill (supports Esc x2 emergency stop).',
     inputSchema: {
       timeout: z.number().int().min(3).max(300).optional().describe('Idle auto-close timeout in seconds (default 18)'),
@@ -117,6 +131,7 @@ register(
   'macos_hud_say',
   {
     title: 'Update MacosNav HUD status',
+    annotations: HUD_HINTS,
     description: 'Update the live status pill message and border color on the HUD.',
     inputSchema: {
       message: z.string().min(1).describe('Status message to show in the bottom-right pill'),
@@ -135,6 +150,7 @@ register(
   'macos_hud_stop',
   {
     title: 'Stop MacosNav HUD',
+    annotations: HUD_HINTS,
     description:
       'Close the HUD overlay and return visual control to the user. ALWAYS call this as soon as the automation task finishes, fails, or before replying to the user.',
     inputSchema: {},
@@ -163,6 +179,7 @@ register(
   'macos_run',
   {
     title: 'Run steps in one focused Mac window',
+    annotations: INPUT_HINTS,
     description:
       'Preferred for forms and multi-step work. Returns a compact Accessibility control list without pixels. ' +
       'Use [] to inspect, then fill (replace and verify), press, key, wait_for a control or scroll (negative dy down, optional global x and y). ' +
@@ -173,13 +190,14 @@ register(
       window_id: z.number().int().positive().max(4294967295).optional().describe('Pin wid from the last result'),
       steps: z.array(step).max(12).describe('Ordered actions, total wait budget 15s'),
     },
+    outputSchema: windowOutput,
   },
   async (args, bins) => {
     const r = await bins.execute(['run'], { input: JSON.stringify(args) });
     if (!r.ok && r.out.includes('Unknown command: run')) {
       return textRes('Installed native binary predates macos_run. Update the binary or use the individual tools.', true);
     }
-    return textRes(r.out, !r.ok);
+    return windowRes(r.out, !r.ok);
   },
   { gui: true },
 );
@@ -188,6 +206,7 @@ register(
   'macos_review',
   {
     title: 'Review a scrollable page and discover sections',
+    annotations: NAVIGATE_HINTS,
     description:
       'Start here for reviews. Reads multiple views in the focused window, reports coverage, new text and unopened links/controls. Continue partial reads and inspect relevant sections. ' +
       'Scroll only, no clicks. Starts at the current position and leaves the pane at the last view. Supply x and y together to target a nested pane.',
@@ -221,6 +240,7 @@ register(
   'macos_shot',
   {
     title: 'Capture screenshot with OCR & AX',
+    annotations: { readOnlyHint: true, openWorldHint: true },
     description:
       'Inspect one visible viewport for controls or layout. Use macos_review for broader reading, scrolling and navigation discovery. ' +
       'Returns the element list and (by default) a compact preview image. Pass include_image=false when only OCR/AX text is needed. ' +
@@ -275,6 +295,7 @@ register(
   'macos_click',
   {
     title: 'Click UI element or coordinates',
+    annotations: INPUT_HINTS,
     description: 'Move the mouse with human-like curve and click by OCR/AX element ID, text query, or logical (x, y) coordinates.',
     inputSchema: {
       id: z.number().int().optional().describe('Element ID from last macos_shot'),
@@ -304,6 +325,7 @@ register(
   'macos_type',
   {
     title: 'Type text',
+    annotations: INPUT_HINTS,
     description:
       'Enter text in the focused field. To visit a URL use macos_open. For forms prefer macos_run with named fields.',
     inputSchema: {
@@ -330,6 +352,7 @@ register(
   'macos_key',
   {
     title: 'Press key or shortcut',
+    annotations: INPUT_HINTS,
     description: 'Press a key or keyboard shortcut (e.g. cmd+t, cmd+l, enter, esc, tab, backspace, up, down).',
     inputSchema: {
       combo: z.string().min(1).describe('Key or shortcut combo'),
@@ -346,6 +369,7 @@ register(
   'macos_scroll',
   {
     title: 'Smooth scroll',
+    annotations: NAVIGATE_HINTS,
     description: 'Single scroll without reading. Use macos_review for a page review or macos_find for a specific target. Negative dy down, positive up.',
     inputSchema: {
       dy: z.number().int().describe('Vertical scroll delta (negative = down, positive = up)'),
@@ -368,21 +392,22 @@ register(
   'macos_open',
   {
     title: 'Open URL in the macOS default browser',
+    annotations: NAVIGATE_HINTS,
     description:
       'Open an HTTP(S) URL in the macOS default browser to use existing sessions. Continue with app="default_browser" and the returned window ID.',
     inputSchema: {
       url: z.string().trim().url().regex(/^https?:\/\/[^\s]+$/i).describe('Absolute HTTP(S) URL'),
       display: displaySchema,
       same_tab: z.boolean().optional().describe('Require the default browser to be focused with a verifiable AX toolbar field. Default lets the browser handle tabs'),
-      direct: z.boolean().optional().describe('Legacy parameter. URLs are now always dispatched directly'),
     },
+    outputSchema: windowOutput,
   },
   async ({ url, display, same_tab }, bins) => {
     const a = ['open-url', url];
     if (display) a.push('--display', display);
     if (same_tab) a.push('--same-tab');
     const r = await bins.execute(a);
-    return textRes(r.out, !r.ok);
+    return windowRes(r.out, !r.ok);
   },
   { gui: true },
 );
@@ -391,6 +416,7 @@ register(
   'macos_find',
   {
     title: 'Find UI element',
+    annotations: INPUT_HINTS,
     description: 'Search visible text in the last window/display unless app or display is specified. Scroll and recheck locally until found or progress stops. Click only an unambiguous match.',
     inputSchema: {
       query: label.describe('Substring to search for'),
@@ -422,14 +448,34 @@ register(
   'macos_sys_status',
   {
     title: 'Read macOS system status',
+    annotations: { readOnlyHint: true, openWorldHint: false },
     description:
       'Read live macOS system state directly via native APIs: battery, Wi-Fi, audio (volume/mute/output & input devices/active audio-playing apps), ' +
       'connected displays, brightness/dark mode, permissions, thermal state, disk space, memory, and running apps.',
     inputSchema: {},
+    outputSchema: {
+      battery: z.unknown().optional(),
+      wifi: z.unknown().optional(),
+      audio: z.unknown().optional(),
+      display: z.unknown().optional(),
+      permissions: z.object({
+        screen_capture: z.boolean(),
+        accessibility: z.boolean(),
+        post_event: z.boolean(),
+      }).partial().passthrough().optional(),
+      system: z.unknown().optional(),
+    },
   },
   async (_args, bins) => {
     const r = await runBin(bins.nav, ['sys', 'status']);
-    return textRes(r.out, !r.ok);
+    if (!r.ok) return textRes(r.out, true);
+    let status;
+    try {
+      status = JSON.parse(r.out);
+    } catch {
+      return textRes(`Unexpected sys status output: ${r.out.slice(0, 200)}`, true);
+    }
+    return { content: [{ type: 'text', text: r.out }], structuredContent: status };
   },
 );
 
@@ -437,6 +483,7 @@ register(
   'macos_sys_set',
   {
     title: 'Set macOS system settings',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     description:
       'Directly change macOS system settings and media playback without UI clicking: volume (0-100), mute, media (play_pause/next/previous), ' +
       'display brightness (0-100), Wi-Fi (on/off), dark_mode, clipboard text, macOS notification, or sleep_display.',

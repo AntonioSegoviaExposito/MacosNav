@@ -34,7 +34,10 @@ async function fixture(t) {
       if (!args.includes('--no-image')) fs.writeFileSync(args[1], 'jpeg');
     }
     if (args[0] === 'click' && !fs.existsSync(state)) process.exit(1);
-    setTimeout(() => { event('end'); console.log('OK'); }, plan?.app === 'Slow' ? 5000 : args[0] === 'shot' ? 140 : 10);
+    const reply = args[0] === 'sys' && args[1] === 'status'
+      ? JSON.stringify({ permissions: { accessibility: true }, system: { memory_gb: 16 } })
+      : args[0] === 'open-url' ? 'URL dispatched | Safari wid=42 display=1. Page load unverified.' : 'OK';
+    setTimeout(() => { event('end'); console.log(reply); }, plan?.app === 'Slow' ? 5000 : args[0] === 'shot' ? 140 : 10);
   `;
   for (const name of ['macos-nav', 'macos-nav-hud']) {
     await writeFile(path.join(dir, name), stub, { mode: 0o700 });
@@ -197,6 +200,44 @@ test('an older cached binary cannot satisfy a new MCP version', async t => {
   await run(process.execPath, ['--input-type=module', '-e', script], {
     env: { ...process.env, TMPDIR: tmp, MACOS_NAV_BIN_DIR: '' },
   });
+});
+
+test('tools declare hints so clients can tell reads from input', async t => {
+  const { client } = await fixture(t);
+  const { tools } = await client.listTools();
+  assert.equal(tools.length, 14);
+  for (const tool of tools) assert.equal(typeof tool.annotations?.readOnlyHint, 'boolean', tool.name);
+  const readOnly = tools.filter(tool => tool.annotations.readOnlyHint).map(tool => tool.name).sort();
+  assert.deepEqual(readOnly, ['macos_shot', 'macos_sys_status']);
+  const byName = Object.fromEntries(tools.map(tool => [tool.name, tool.annotations]));
+  for (const name of ['macos_click', 'macos_type', 'macos_key', 'macos_run', 'macos_find', 'macos_sys_set']) {
+    assert.equal(byName[name].destructiveHint, true, name);
+  }
+  assert.equal(byName.macos_open.destructiveHint, false);
+  assert.equal(byName.macos_sys_status.openWorldHint, false);
+  assert.equal(byName.macos_open.openWorldHint, true);
+});
+
+test('macos_sys_status returns structured content and the text it was parsed from', async t => {
+  const { call, client } = await fixture(t);
+  const { tools } = await client.listTools();
+  assert.ok(tools.find(tool => tool.name === 'macos_sys_status').outputSchema);
+  const result = await call('macos_sys_status');
+  assert.deepEqual(result.structuredContent, { permissions: { accessibility: true }, system: { memory_gb: 16 } });
+  assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
+});
+
+test('macos_open reports the window id and no longer advertises the dead direct flag', async t => {
+  const { call, client } = await fixture(t);
+  const { tools } = await client.listTools();
+  const open = tools.find(tool => tool.name === 'macos_open');
+  assert.equal(open.inputSchema.properties.direct, undefined);
+  assert.ok(open.inputSchema.properties.same_tab);
+  const url = 'https://example.org/';
+  const result = await call('macos_open', { url, direct: true });
+  assert.deepEqual(result.structuredContent, { window_id: 42 });
+  assert.match(result.content[0].text, /wid=42/);
+  assert.deepEqual((await call('macos_run', { app: 'Test', steps: [] })).structuredContent, {});
 });
 
 test('web follow-ups can select the default browser without guessing a name', async t => {

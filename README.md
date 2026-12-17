@@ -100,6 +100,8 @@ Use `macos_run` with `{"app":"default_browser","steps":[]}` to list named contro
 | `macos_sys_set` | Change volume, mute, media playback (`play_pause`/`next`/`previous`), brightness, Wi-Fi, dark mode, clipboard, notifications, or sleep display |
 | `macos_hud_start` / `macos_hud_say` / `macos_hud_stop` | Show, update, or dismiss the status overlay |
 
+Every tool declares MCP `annotations`: only `macos_shot` and `macos_sys_status` are `readOnlyHint`. Tools that click, type, press keys, run workflows, search with `click` or change system settings are marked `destructiveHint`, and tools that act on or read the screen or web are `openWorldHint`, so clients can ask for confirmation accordingly. `macos_sys_status` also returns `structuredContent`; `macos_open` and `macos_run` return `structuredContent.window_id` when the native output reports one. The `direct` argument of `macos_open` was a no-op and has been removed.
+
 ## Run this checkout
 
 Install dependencies with `pnpm install --frozen-lockfile` and build with `make build` using the Xcode command line tools. To use unreleased changes, point the MCP client at this checkout. Replace the path below with the absolute repository directory. The silent flag keeps build commands off the MCP stream.
