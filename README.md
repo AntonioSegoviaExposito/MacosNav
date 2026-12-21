@@ -126,3 +126,7 @@ Install dependencies with `pnpm install --frozen-lockfile` and build with `make 
 
 - **Apple Silicon (`arm64`), macOS 14 or later**, and Node.js 20.3 or later.
 - The first native call downloads the matching release for this package version, checks SHA-256 and caches the pair in `<os temp dir>/macos-nav/v<version>/`. No GitHub API key is needed.
+
+## License and security
+
+MacosNav is available under the [MIT License](LICENSE). See [SECURITY.md](SECURITY.md) to report a vulnerability privately.

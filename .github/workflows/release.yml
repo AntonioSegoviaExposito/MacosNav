@@ -19,7 +19,7 @@ jobs:
 
       - name: Package tarball and SHA-256 checksum
         run: |
-          tar -czf macos-nav-darwin-arm64.tar.gz -C native/build macos-nav macos-nav-hud
+          tar -czf macos-nav-darwin-arm64.tar.gz LICENSE -C native/build macos-nav macos-nav-hud
           shasum -a 256 macos-nav-darwin-arm64.tar.gz > checksums.txt
           cat checksums.txt
       - name: Publish GitHub Release
