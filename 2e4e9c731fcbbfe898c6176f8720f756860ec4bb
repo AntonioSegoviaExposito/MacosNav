@@ -1,0 +1,31 @@
+README.md
+  s_ab7115deedb5c2::t_d14ac7826fae96 72,85-89,98
+native/Workflow.swift
+  s_ab7115deedb5c2::t_95266d096aa911 84-85,88,92-93,99,106,113-114,116,118-122,128-156,202-219,303-306,320-322,324,334,337-338
+native/macos_nav.swift
+  s_ab7115deedb5c2::t_42c58b54dcff65 1369-1376
+native/main.swift
+  s_ab7115deedb5c2::t_bcd08ab9949b8d 212,221,253,282
+src/server.js
+  s_ab7115deedb5c2::t_ca191a09b3228b 15-19,54-59,61-63,80-81,83-88,152,156,179-180,202,234,245-246,251,266-274,294,296-297,305-308,312
+tests/native/main.swift
+  s_ab7115deedb5c2::t_1e2f4e4f03f054 28-47,168-191
+tests/server.test.js
+  s_ab7115deedb5c2::t_80e1aed74ab605 35,77,215-248
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "2e4e9c731fcbbfe898c6176f8720f756860ec4bb",
+  "prompts": {},
+  "sessions": {
+    "s_ab7115deedb5c2": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d6a556c06ffeXQy3YZrbp35Egr",
+        "model": "gemini-4-hydrogen"
+      },
+      "human_author": "antoniose <antoniose@ext.inditex.com>"
+    }
+  }
+}
