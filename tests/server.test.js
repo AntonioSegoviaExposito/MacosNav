@@ -18,7 +18,7 @@ async function connect(t, binDir) {
   return { client, call: (name, args = {}) => client.callTool({ name, arguments: args }) };
 }
 
-async function fixture(t) {
+async function fixture(t, { status } = {}) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'nav-test-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const log = path.join(dir, 'events');
@@ -35,7 +35,20 @@ async function fixture(t) {
       if (args.includes('Dense')) console.log('[1] UI label'.repeat(20) + '\\n' + '[2] More'.repeat(1200));
     }
     if (args[0] === 'click' && !fs.existsSync(state)) process.exit(1);
-    setTimeout(() => { event('end'); console.log('OK'); }, plan?.app === 'Slow' ? 5000 : args[0] === 'shot' ? 140 : 10);
+    const scope = args[args.indexOf('--scope') + 1];
+    if (args[0] === 'open-url') fs.writeFileSync(scope, JSON.stringify({ wid: 42 }));
+    if (plan?.app === 'Pinned') fs.writeFileSync(scope, JSON.stringify({ wid: 73 }));
+    if (plan?.app === 'Invalid') fs.writeFileSync(scope, JSON.stringify({ wid: 4294967296 }));
+    if (plan?.app === 'Failed') {
+      fs.writeFileSync(scope, JSON.stringify({ wid: 99 }));
+      console.error('Stopped after 1/2 steps wid=99');
+      process.exit(1);
+    }
+    const reply = args[0] === 'sys' && args[1] === 'status'
+      ? ${JSON.stringify(status)} ?? JSON.stringify({ permissions: { accessibility: true }, system: { memory_gb: 16 } })
+      : args[0] === 'open-url' ? 'URL dispatched | Safari wid=42 display=1. Page load unverified.'
+      : ['Pinned', 'Invalid', 'NoScope'].includes(plan?.app) ? 'Visible: wid=999' : 'OK';
+    setTimeout(() => { event('end'); console.log(reply); }, plan?.app === 'Slow' ? 5000 : args[0] === 'shot' ? 140 : 10);
   `;
   for (const name of ['macos-nav', 'macos-nav-hud']) {
     await writeFile(path.join(dir, name), stub, { mode: 0o700 });
@@ -198,6 +211,71 @@ test('an older cached binary cannot satisfy a new MCP version', async t => {
   await run(process.execPath, ['--input-type=module', '-e', script], {
     env: { ...process.env, TMPDIR: tmp, MACOS_NAV_BIN_DIR: '' },
   });
+});
+
+test('tools declare hints so clients can tell reads from input', async t => {
+  const { client } = await fixture(t);
+  const { tools } = await client.listTools();
+  assert.equal(tools.length, 14);
+  for (const tool of tools) assert.equal(typeof tool.annotations?.readOnlyHint, 'boolean', tool.name);
+  const readOnly = tools.filter(tool => tool.annotations.readOnlyHint).map(tool => tool.name).sort();
+  assert.deepEqual(readOnly, ['macos_sys_status']);
+  const byName = Object.fromEntries(tools.map(tool => [tool.name, tool.annotations]));
+  for (const name of ['macos_click', 'macos_type', 'macos_key', 'macos_run', 'macos_find', 'macos_sys_set']) {
+    assert.equal(byName[name].destructiveHint, true, name);
+  }
+  assert.equal(byName.macos_shot.destructiveHint, false);
+  assert.equal(byName.macos_open.destructiveHint, false);
+  assert.equal(byName.macos_sys_status.openWorldHint, false);
+  assert.equal(byName.macos_open.openWorldHint, true);
+});
+
+test('macos_sys_status returns structured content and the text it was parsed from', async t => {
+  const { call, client } = await fixture(t);
+  const { tools } = await client.listTools();
+  assert.ok(tools.find(tool => tool.name === 'macos_sys_status').outputSchema);
+  const result = await call('macos_sys_status');
+  assert.deepEqual(result.structuredContent, { permissions: { accessibility: true }, system: { memory_gb: 16 } });
+  assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
+});
+
+test('macos_open reports the window id and no longer advertises the dead direct flag', async t => {
+  const { call, client } = await fixture(t);
+  const { tools } = await client.listTools();
+  const open = tools.find(tool => tool.name === 'macos_open');
+  assert.equal(open.inputSchema.properties.direct, undefined);
+  assert.ok(open.inputSchema.properties.same_tab);
+  const url = 'https://example.org/';
+  const result = await call('macos_open', { url, direct: true });
+  assert.deepEqual(result.structuredContent, { window_id: 42 });
+  assert.match(result.content[0].text, /wid=42/);
+  assert.deepEqual((await call('macos_run', { app: 'Test', steps: [] })).structuredContent, {});
+});
+
+test('window IDs come only from a fresh native scope, including on finish', async t => {
+  const { call } = await fixture(t);
+  const run = (app, finish = false) => call('macos_run', { app, steps: [], finish });
+  const first = await run('Pinned');
+  assert.match(first.content[0].text, /wid=999/);
+  assert.deepEqual(first.structuredContent, { window_id: 73 });
+  assert.deepEqual((await run('NoScope')).structuredContent, {});
+  assert.deepEqual((await run('Invalid')).structuredContent, {});
+  const failed = await run('Failed');
+  assert.equal(failed.isError, true);
+  assert.equal(failed.structuredContent, undefined);
+  const last = await run('Pinned', true);
+  assert.deepEqual(last.structuredContent, { window_id: 73 });
+  assert.match(last.content[0].text, /HUD closed/);
+});
+
+test('malformed or invalid native status does not leak partial data', async t => {
+  for (const status of ['private data', '{"system":{},"permissions":{"accessibility":"private data"}}']) {
+    const { call } = await fixture(t, { status });
+    const result = await call('macos_sys_status');
+    assert.equal(result.isError, true);
+    assert.equal(result.structuredContent, undefined);
+    assert.doesNotMatch(result.content[0].text, /private data/);
+  }
 });
 
 test('web follow-ups can select the default browser without guessing a name', async t => {

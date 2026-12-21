@@ -105,6 +105,10 @@ Use `macos_run` with `{"app":"default_browser","steps":[]}` to list named contro
 | `macos_sys_set` | Change volume, mute, media playback (`play_pause`/`next`/`previous`), brightness, Wi-Fi, dark mode, clipboard, notifications, or sleep display |
 | `macos_hud_start` / `macos_hud_say` / `macos_hud_stop` | Show, update, or dismiss the status overlay |
 
+All 14 tools declare MCP annotations. Only `macos_sys_status` is marked read-only. A targeted `macos_shot` can bring an app to the foreground. Clients should treat these hints as guidance and apply their own permission checks.
+
+`macos_sys_status` returns both JSON text and `structuredContent`. Successful calls to `macos_open` and `macos_run` keep their text responses and expose `structuredContent.window_id` when Swift records a window. Pass this ID to the next call to keep it on the same window. The unused `direct` argument on `macos_open` is no longer advertised. Older clients can still send it.
+
 ## Run this checkout
 
 Install dependencies with `pnpm install --frozen-lockfile` and build with `make build` using the Xcode command line tools. To use unreleased changes, point the MCP client at this checkout. Replace the path below with the absolute repository directory. The silent flag keeps build commands off the MCP stream.
