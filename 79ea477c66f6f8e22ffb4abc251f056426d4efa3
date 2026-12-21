@@ -1,0 +1,19 @@
+package.json
+  s_ab7115deedb5c2::t_a005ec9566b331 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "79ea477c66f6f8e22ffb4abc251f056426d4efa3",
+  "prompts": {},
+  "sessions": {
+    "s_ab7115deedb5c2": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d6a556c06ffeXQy3YZrbp35Egr",
+        "model": "gemini-4-hydrogen"
+      },
+      "human_author": "antoniose <antoniose@ext.inditex.com>"
+    }
+  }
+}
