@@ -101,9 +101,59 @@ struct ReviewReport {
     }
 }
 
+// Scroll events are expressed in pixels but apps can scale them. Calibrate
+// against two or more moving rows in the same pane before increasing the step.
+struct ReviewStride {
+    private var previous: [ReviewRow] = []
+    private var lastPane: CGRect?
+    private var lastStep: Double = 0
+
+    mutating func next(pane: CGRect?, rows: [ReviewRow], fallback: Double, up: Bool) -> Int32 {
+        guard let pane, pane.height >= 2 else {
+            self = ReviewStride()
+            return Int32(fallback)
+        }
+        let current = rows.filter { pane.contains(CGPoint(x: $0.x, y: $0.y)) }
+        // Sparse panes may have large fixed headers. Start conservatively
+        // until a pair of overlapping rows shows how much actually moved.
+        let fraction = min(0.50, max(0.30, Double(current.count) / 24))
+        var step = min(fallback, pane.height * fraction)
+        if pane == lastPane, lastStep > 0 {
+            let old = Dictionary(grouping: previous, by: { $0.text })
+            let new = Dictionary(grouping: current, by: { $0.text })
+            let shifts = current.compactMap { row -> Int? in
+                guard let matches = old[row.text], matches.count == 1, new[row.text]?.count == 1,
+                      abs(matches[0].x - row.x) <= 5 else { return nil }
+                let shift = (row.y - matches[0].y) * (up ? 1 : -1)
+                return shift > 3 ? shift : nil
+            }
+            if let high = shifts.max(), let low = shifts.min(), shifts.count >= 2, high - low <= 4 {
+                // Exclude sticky headers and footers. Leave two visible rows
+                // at the trailing edge so the next view can confirm overlap.
+                let moving = current.filter { row in
+                    old[row.text]?.contains { abs($0.y - row.y) <= 3 } != true
+                }
+                if moving.count >= 4 {
+                    let span = moving[moving.count - 1].y - moving[0].y
+                    let reserve = up ? moving[1].y - moving[0].y :
+                        moving[moving.count - 1].y - moving[moving.count - 2].y
+                    let desired = min(pane.height * 0.80, Double(span - reserve))
+                    step = min(600, step * 2, desired * lastStep / Double(high))
+                }
+            } else if shifts.count < 2 {
+                step *= 0.9
+            }
+        }
+        previous = current
+        lastPane = pane
+        lastStep = max(1, step.rounded(.down))
+        return Int32(lastStep)
+    }
+}
+
 // Only use a scrollbar on an ancestor of the intended scroll point. A sidebar
 // or an unrelated document may have its own independent scroll position.
-func scrollPosition(at point: CGPoint, window: AXUIElement) -> Double? {
+func scrollInfo(at point: CGPoint, window: AXUIElement) -> (position: Double, pane: CGRect?)? {
     var hit: AXUIElement?
     guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit) == .success,
           let node = hit, let owner = axChild(node, kAXWindowAttribute), CFEqual(owner, window)
@@ -116,7 +166,7 @@ func scrollPosition(at point: CGPoint, window: AXUIElement) -> Double? {
             var value: CFTypeRef?
             guard AXUIElementCopyAttributeValue(bar, kAXValueAttribute as CFString, &value) == .success,
                   let position = value as? Double, (0...1).contains(position) else { return nil }
-            return position
+            return (position, axFrame(item))
         }
         current = axChild(item, kAXParentAttribute)
     }
@@ -148,7 +198,8 @@ func review(_ cli: CLI) async {
     let maxChars = min(32000, max(2000, Int(cli.opt("--max-chars") ?? "12000") ?? 12000))
     var report = ReviewReport(up: up, maxCharacters: maxChars)
     let deadline = ProcessInfo.processInfo.systemUptime + 30
-    let dy = Int32(min(600, frame.height * 0.50)) * (up ? 1 : -1)
+    var stride = ReviewStride()
+    var dy: Int32 = 0
     var reason = "scroll limit"
     var initialPosition: Double?
     func check() {
@@ -163,24 +214,32 @@ func review(_ cli: CLI) async {
             check()
         }
         var text = [DetectedElement]()
+        var scan: ControlScan = ([], true, [])
         for attempt in 0...1 {
             if attempt > 0 {
                 try? await Task.sleep(nanoseconds: 350_000_000)
                 check()
             }
             let image = await capture(win, display: display)
-            text = runOCR(on: image, originX: win.x, originY: win.y, logicalW: win.w, logicalH: win.h, fast: cli.has("--fast-ocr"))
+            (text, scan) = await withOCR(on: image, originX: win.x, originY: win.y,
+                                         logicalW: win.w, logicalH: win.h, fast: cli.has("--fast-ocr")) {
+                scanControls(root, in: frame, budget: 0.32)
+            }
             if !text.isEmpty { break }
         }
-        let scan = scanControls(root, in: frame, budget: 0.32)
         let controls = scan.items.filter { buttonRoles.contains($0.role) && $0.enabled }.map {
             "\($0.role.dropFirst(2)) " + $0.label.replacingOccurrences(of: "\n", with: " ")
         }
         check()
-        report.add(ReviewRow.rows(text), controls: controls, partial: scan.partial)
+        let rows = ReviewRow.rows(text)
+        report.add(rows, controls: controls, partial: scan.partial)
         if report.truncated { reason = "text limit"; break }
         if text.isEmpty { reason = "empty OCR, inspect with macos_shot"; break }
-        let position = scrollPosition(at: point, window: root)
+        let info = scrollInfo(at: point, window: root)
+        let position = info?.position
+        let pane = info?.pane?.intersection(frame).intersection(display.bounds)
+        dy = stride.next(pane: pane, rows: rows, fallback: min(600, frame.height * 0.50),
+                         up: up) * (up ? 1 : -1)
         if step == 0 { initialPosition = position }
         if let position, up ? position == 0 : position == 1 {
             reason = "scrollbar at \(up ? "top" : "bottom")"

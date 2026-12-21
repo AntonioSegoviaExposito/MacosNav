@@ -128,6 +128,8 @@ struct DetectedElement: Codable {
     let w: Int
     let h: Int
     let confidence: Float
+    // Set only for an unambiguous exact AX association in a window shot.
+    var axRole: String?
 }
 
 struct ShotState: Codable {
@@ -440,8 +442,12 @@ func moveHuman(to target: CGPoint, duration: Double = 0.32) {
     }
 }
 
-func clickHuman(at pt: CGPoint, button: String = "left", count: Int = 1, duration: Double = 0.28, check: () -> Void = {}) {
-    moveHuman(to: pt, duration: duration)
+func clickTravelTime(from start: CGPoint, to target: CGPoint) -> Double {
+    min(0.24, 0.065 + hypot(target.x - start.x, target.y - start.y) / 7000)
+}
+
+func clickHuman(at pt: CGPoint, button: String = "left", count: Int = 1, duration: Double? = nil, check: () -> Void = {}) {
+    moveHuman(to: pt, duration: duration ?? clickTravelTime(from: cursorPos(), to: pt))
     usleep(UInt32(Double.random(in: 0.035...0.08) * 1_000_000))
 
     let (downType, upType, cgBtn): (CGEventType, CGEventType, CGMouseButton) =
@@ -449,6 +455,8 @@ func clickHuman(at pt: CGPoint, button: String = "left", count: Int = 1, duratio
 
     for c in 1...max(1, count) {
         check()
+        let cursor = cursorPos()
+        guard hypot(cursor.x - pt.x, cursor.y - pt.y) <= 3 else { fail("Pointer moved. Click stopped.") }
         if let down = CGEvent(mouseEventSource: nil, mouseType: downType, mouseCursorPosition: pt, mouseButton: cgBtn) {
             down.setIntegerValueField(.mouseEventClickState, value: Int64(c))
             down.post(tap: .cghidEventTap)
@@ -498,35 +506,65 @@ func needsDirectUnicodePaste(_ text: String) -> Bool {
     return false
 }
 
-func typeHuman(_ text: String, wpm: Int = 220, usePaste: Bool = false, forceKeys: Bool = false, check: () -> Void = {}) {
+// Save all pasteboard representations, including rich text and multiple
+// items. Refuse a lossy paste and never restore over a newer user copy.
+func pasteText(_ text: String, board: NSPasteboard, check: () -> Bool, send: () -> Void) -> Bool {
+    let initial = board.changeCount
+    guard check(), let items = board.pasteboardItems else { return false }
+    var saved = [NSPasteboardItem]()
+    for item in items {
+        let copy = NSPasteboardItem()
+        guard !item.types.isEmpty else { return false }
+        for type in item.types {
+            if let data = item.data(forType: type) {
+                guard copy.setData(data, forType: type) else { return false }
+            } else if type.rawValue == "public.utf16-external-plain-text", item.types.contains(.string) {
+                // AppKit advertises this conversion even when it provides only UTF-8.
+                continue
+            } else { return false }
+        }
+        saved.append(copy)
+    }
+    guard check(), board.changeCount == initial else { return false }
+    let owned = board.clearContents()
+    let written = board.setString(text, forType: .string)
+    defer {
+        if board.changeCount == owned {
+            board.clearContents()
+            if !saved.isEmpty { board.writeObjects(saved) }
+        }
+    }
+    guard written, check(), board.changeCount == owned else { return false }
+    send()
+    usleep(140_000)
+    return true
+}
+
+func typeHuman(_ text: String, wpm: Int = 220, usePaste: Bool = false, forceKeys: Bool = false, check: () -> Bool = { true }) {
     let direct = usePaste || (!forceKeys && needsDirectUnicodePaste(text))
     if direct {
-        check()
-        let pb = NSPasteboard.general
-        let prev = pb.string(forType: .string)
-        pb.clearContents()
-        pb.setString(text, forType: .string)
-        usleep(45_000)
-        hotkey("cmd+v")
-        usleep(140_000)
-        pb.clearContents()
-        if let prev = prev {
-            pb.setString(prev, forType: .string)
-        }
+        guard pasteText(text, board: NSPasteboard.general, check: check, send: { hotkey("cmd+v") })
+        else { fail("Paste cancelled. Check keyboard focus and clipboard availability.") }
         return
     }
 
-    let baseDelay = 60.0 / Double(max(40, wpm) * 5)
+    // WPM is measured from key-down to key-down, including key hold and
+    // focus checks. Never send a burst to catch up after a slow target.
+    let baseDelay = 60.0 / (Double(max(40, wpm)) * 5)
+    var nextKey = 0.0
     for ch in text {
-        check()
+        let remaining = nextKey - ProcessInfo.processInfo.systemUptime
+        if remaining > 0 { usleep(UInt32(remaining * 1_000_000)) }
+        guard check() else { fail("Keyboard focus changed or HUD stopped. Inspect before continuing.") }
+        nextKey = ProcessInfo.processInfo.systemUptime + baseDelay * Double.random(in: 0.8...1.2)
         if ch == "\n" {
             hotkey("enter")
-            usleep(UInt32(baseDelay * 1_000_000))
+            nextKey = ProcessInfo.processInfo.systemUptime + baseDelay
             continue
         }
         if ch == "\t" {
             hotkey("tab")
-            usleep(UInt32(baseDelay * 1_000_000))
+            nextKey = ProcessInfo.processInfo.systemUptime + baseDelay
             continue
         }
         var utf16 = Array(String(ch).utf16)
@@ -539,7 +577,6 @@ func typeHuman(_ text: String, wpm: Int = 220, usePaste: Bool = false, forceKeys
             up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: &utf16)
             up.post(tap: .cghidEventTap)
         }
-        usleep(UInt32(baseDelay * Double.random(in: 0.6...1.55) * 1_000_000))
     }
 }
 
@@ -639,6 +676,16 @@ func runOCR(on cgImage: CGImage, originX: Double, originY: Double, logicalW: Dou
     return results
 }
 
+// Only the immutable image goes to the Vision child task. AX objects
+// stay in the caller. Merge after both reads from this view have finished.
+func withOCR<T>(on image: CGImage, originX: Double, originY: Double, logicalW: Double,
+                logicalH: Double, fast: Bool, alongside: () -> T) async -> ([DetectedElement], T) {
+    async let text = runOCR(on: image, originX: originX, originY: originY,
+                            logicalW: logicalW, logicalH: logicalH, fast: fast)
+    let other = alongside()
+    return await (text, other)
+}
+
 // MARK: - Lightweight AX Icon Detector (icon-only controls missed by OCR)
 
 func axString(_ el: AXUIElement, _ attr: String) -> String? {
@@ -671,24 +718,22 @@ func axRect(_ pVal: CFTypeRef, _ sVal: CFTypeRef) -> CGRect? {
     return CGRect(origin: pt, size: sz)
 }
 
-func runAXIcons(
-    pid: Int32,
-    originX: Double,
-    originY: Double,
-    logicalW: Double,
-    logicalH: Double,
-    existingOCR: [DetectedElement]
-) -> [DetectedElement] {
-    guard pid > 0, AXIsProcessTrusted() else { return [] }
+func iconCandidates(pid: Int32, in bounds: CGRect, window: WindowInfo?) -> ControlScan {
+    guard pid > 0, AXIsProcessTrusted() else { return ([], true, []) }
     let appEl = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(appEl, 0.1)
     guard let root = axChild(appEl, kAXFocusedWindowAttribute) ?? axChild(appEl, kAXMainWindowAttribute)
-    else { return [] }
-    let bounds = CGRect(x: originX, y: originY, width: logicalW, height: logicalH)
+    else { return ([], true, []) }
+    if let window {
+        guard let rect = axFrame(root), sameFrame(rect, window.frame) else { return ([], true, []) }
+    }
+    return scanControls(root, in: bounds, budget: 0.22)
+}
+
+func uncoveredIcons(_ controls: [Control], existingOCR: [DetectedElement]) -> [DetectedElement] {
     let ocrRects = existingOCR.map {
         CGRect(x: $0.x - $0.w / 2, y: $0.y - $0.h / 2, width: $0.w, height: $0.h)
     }
-    let controls = scanControls(root, in: bounds, budget: 0.22).items
     return controls.compactMap { control in
         let rect = control.frame
         guard !ocrRects.contains(where: { $0.intersects(rect.insetBy(dx: 2, dy: 2)) }) else { return nil }
@@ -1322,13 +1367,30 @@ func performShot(
     let logicalH = win?.h ?? Double(targetDisplay.bounds.height)
 
     let cgImg = (runOcr || includeImage) ? await capture(win, display: targetDisplay) : nil
-    var ocrEls: [DetectedElement] = []
-    if runOcr, let cgImg {
-        ocrEls = runOCR(on: cgImg, originX: originX, originY: originY, logicalW: logicalW, logicalH: logicalH, fast: fastOcr)
-    }
     let axPid = win?.pid ?? NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
-    let axEls = runAx ? runAXIcons(pid: axPid, originX: originX, originY: originY, logicalW: logicalW, logicalH: logicalH, existingOCR: ocrEls) : []
-    let elements = mergeAndIndexElements(ocrEls, axEls)
+    func icons() -> ControlScan {
+        guard runAx else { return ([], true, []) }
+        return iconCandidates(pid: axPid, in: win?.frame ?? targetDisplay.bounds, window: win)
+    }
+    let ocrEls: [DetectedElement], scan: ControlScan
+    if runOcr, let cgImg {
+        (ocrEls, scan) = await withOCR(on: cgImg, originX: originX, originY: originY,
+                                           logicalW: logicalW, logicalH: logicalH, fast: fastOcr, alongside: icons)
+    } else {
+        (ocrEls, scan) = ([], icons())
+    }
+    let axEls = uncoveredIcons(scan.items, existingOCR: ocrEls)
+    var elements = mergeAndIndexElements(ocrEls, axEls)
+    if win != nil && !scan.partial && !scan.items.isEmpty {
+        let byLabel = Dictionary(grouping: scan.items, by: { $0.label })
+        for i in elements.indices {
+            let el = elements[i]
+            if let matches = byLabel[el.text], matches.count == 1,
+               matches[0].frame.contains(CGPoint(x: el.x, y: el.y)) {
+                elements[i].axRole = matches[0].role
+            }
+        }
+    }
 
     var (outW, outH) = (0, 0)
     if includeImage, let cgImg {
@@ -1363,6 +1425,14 @@ func checkWindow(_ window: WindowInfo, at point: CGPoint) {
           let active = focusedWindow(pid: window.pid), let rect = axFrame(active),
           sameFrame(rect, window.frame)
     else { fail("HUD, focus or target changed. Inspect before continuing.") }
+}
+
+func findMatches(_ elements: [DetectedElement], query: String, click: Bool) -> [DetectedElement] {
+    // A partial numeric match cannot be clicked. Keep scrolling for the exact one.
+    if click && query.contains(where: { $0.isNumber }) {
+        return elements.filter { matchesLabel($0.text, query) }
+    }
+    return elements.filter { $0.text.localizedCaseInsensitiveContains(query) }
 }
 
 func uniqueMatch(_ elements: [DetectedElement], _ query: String) -> DetectedElement? {

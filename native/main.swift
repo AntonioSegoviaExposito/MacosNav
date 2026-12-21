@@ -180,7 +180,7 @@ case "find":
         state = await observe(initial, display)
     }
     if let did = state.displayID { SearchScope(displayID: did, window: state.window).save(to: scopePath) }
-    var matches = state.elements.filter { $0.text.localizedCaseInsensitiveContains(query) }
+    var matches = findMatches(state.elements, query: query, click: cli.has("--click"))
     let center = CGPoint(x: state.originX + state.logicalW * 0.55, y: state.originY + state.logicalH * 0.55)
     var unchanged = 0
     var scrolls = 0
@@ -196,7 +196,7 @@ case "find":
             usleep(130_000)
             checkWindow(target, at: center)
             state = await observe(before.window, before.displayID)
-            matches = state.elements.filter { $0.text.localizedCaseInsensitiveContains(query) }
+            matches = findMatches(state.elements, query: query, click: cli.has("--click"))
             unchanged = sameContent(before.elements, state.elements) ? unchanged + 1 : 0
             if matches.isEmpty && unchanged >= 2 {
                 fail("No progress after \(scrolls) scrolls. Inspect the scroll area instead of repeating.")
@@ -211,12 +211,9 @@ case "find":
     if cli.has("--click") {
         guard let match = uniqueMatch(matches, query) else { fail("No unique safe click. Numeric labels require exact text. Inspect before choosing an ID.") }
         let point = CGPoint(x: match.x, y: match.y)
-        let target = state.window ?? windowAtPoint(point)
+        guard let target = state.window ?? windowAtPoint(point) else { fail("No visible window at match") }
         hudStatus("action", "Clicking match")
-        clickHuman(at: point, duration: 0.09) {
-            guard let target else { fail("No visible window at match") }
-            checkWindow(target, at: point)
-        }
+        _ = clickObserved(at: point, element: match, window: target, display: state.displayID, duration: 0.09)
         print("CLICKED [\(match.id)]")
         observeClick(state.window)
     }
@@ -234,16 +231,18 @@ case "move":
 case "click":
     let btn = cli.opt("--button") ?? "left"
     let cnt = Int(cli.opt("--count") ?? "1") ?? 1
-    let dur = Double(cli.opt("--duration") ?? "0.28") ?? 0.28
+    let dur = cli.opt("--duration").flatMap(Double.init)
     var pt: CGPoint? = nil
     var desc = ""
 
     var target: WindowInfo?
+    var selected: DetectedElement?
     if let idStr = cli.opt("--id"), let id = Int(idStr) {
         let state = loadState(path: statePath)
         guard let el = state.elements.first(where: { $0.id == id }) else {
             fail("Element id \(id) not found in \(statePath)")
         }
+        selected = el
         pt = CGPoint(x: el.x, y: el.y)
         desc = "[\(el.id)] '\(el.text)'"
         target = state.window
@@ -252,6 +251,7 @@ case "click":
         guard let el = uniqueMatch(state.elements, query) else {
             fail("No unique safe click. Numeric labels require exact text. Inspect macos_shot before choosing an ID.")
         }
+        selected = el
         pt = CGPoint(x: el.x, y: el.y)
         desc = "[\(el.id)] '\(el.text)'"
         target = state.window
@@ -265,19 +265,16 @@ case "click":
         fail("Usage: click <x> <y> | click --id <N> | click --text <query>")
     }
 
-    if let p = pt {
-        if let scope = SearchScope.load(from: scopePath) {
-            guard CGDisplayBounds(scope.displayID).contains(p) else { fail("Click outside last display. Take a new shot.") }
-        }
+    if let pt {
+        let display = SearchScope.load(from: scopePath)?.displayID
+        if let display, !CGDisplayBounds(display).contains(pt) { fail("Click outside last display. Take a new shot.") }
         if let target {
-            guard target.frame.contains(p) else { fail("Click outside last window. Take a new shot.") }
+            guard target.frame.contains(pt) else { fail("Click outside last window. Take a new shot.") }
             focusApp(pid: target.pid)
-            checkWindow(target, at: p)
         }
         hudStatus("action", "Clicking \(desc)")
-        clickHuman(at: p, button: btn, count: cnt, duration: dur) {
-            if let target { checkWindow(target, at: p) }
-        }
+        let p = clickObserved(at: pt, element: selected, window: target, display: display,
+                              button: btn, count: cnt, duration: dur)
         print("CLICKED \(desc) at (\(Int(p.x)),\(Int(p.y)))")
         observeClick(target)
         hudStatus("thinking", "Thinking")
@@ -308,7 +305,7 @@ case "key":
     guard let combo = cli.positional.first else { fail("Usage: key <combo>") }
     hudStatus("action", "Pressing \(combo)")
     let check = keyboardGuard(scope: SearchScope.load(from: scopePath))
-    check()
+    guard check() else { fail("Keyboard focus changed or HUD stopped. Inspect before continuing.") }
     hotkey(combo)
     hudStatus("thinking", "Thinking")
 
