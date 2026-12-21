@@ -69,6 +69,7 @@ Use `macos_run` with `{"app":"default_browser","steps":[]}` to list named contro
 ```json
 {
   "app": "default_browser",
+  "finish": true,
   "steps": [
     {"action": "fill", "label": "Name", "text": "Ada"},
     {"action": "fill", "label": "City", "text": "Madrid"},
@@ -81,7 +82,11 @@ Use `macos_run` with `{"app":"default_browser","steps":[]}` to list named contro
 - Up to 12 steps per call. `key` accepts a `combo` such as `tab`. `scroll` accepts `dy` and optional global `x` and `y`. Waits are limited to 5 seconds each and 15 seconds in total.
 - `fill` replaces and reads back a writable AX field. Secure fields are excluded. `press` invokes an AX control. Neither action moves the pointer. Labels must match uniquely, ignoring case. A changed window or a failed step interrupts the batch. Inspect before retrying because prior changes remain.
 - For a known focused field without a label, use `{"action":"fill_focused","text":"Madrid"}`. After Tab, a focused fill checks that focus moved. If focus becomes ambiguous, inspect again.
-- For missing AX labels use `macos_shot` or `macos_find`. Both accept `fast_ocr: true`. A text-only shot skips JPEG generation. Adding `ocr: false` skips pixel capture as well. Shot IDs belong to one MCP session and are invalidated by input. Close the HUD with `macos_hud_stop` after the task.
+- After a press, if the next named target is missing, the workflow briefly checks the same window again within its 700 ms scan budget. An ambiguous match or incomplete tree stops the action. For longer transitions use `wait_for`.
+- When a batch ends in a press, it returns updated AX controls and up to three short snippets of visible static text. Window-targeted clicks and click-enabled finds also include a bounded update when the same window still has focus. This is a snapshot. Verify the expected outcome before reporting success.
+- For missing AX labels use `macos_shot` or `macos_find`. Both accept `fast_ocr: true`. **Shots now return text by default.** Pass `include_image: true` for color, layout or visual details. Text is capped by `max_chars` (default 6,000, range 512–32,000). With images off, `ocr: false` skips pixel capture as well.
+- Choose exactly one click target. Shot IDs expire after input. A text query containing numbers must match the entire label to trigger a click. Search results can still include partial matches.
+- Set `finish: true` on the final `macos_run`, `macos_review`, `macos_find` or `macos_click` to close the HUD on success and discard queued input and session targets. Otherwise call `macos_hud_stop` when done or blocked.
 
 ## Tools
 
@@ -90,7 +95,7 @@ Use `macos_run` with `{"app":"default_browser","steps":[]}` to list named contro
 | `macos_review` | Read across multiple views with Vision OCR, coverage limits and a list of unopened navigation candidates |
 | `macos_run` | Inspect a focused window or run a bounded sequence of form, button, keyboard, wait and scroll steps, returning the resulting AX controls |
 | `macos_open` | Open a URL in the macOS default browser (moves the window to your external monitor in `auto` mode if connected) |
-| `macos_shot` | Capture a window or screen and list clickable text/buttons with coordinates (`include_image: false` skips the image when text is enough) |
+| `macos_shot` | Capture a window or screen and list clickable text/buttons with coordinates (`include_image: true` adds a JPEG) |
 | `macos_click` | Click by detected element `id`, text match, or `(x, y)` coordinates |
 | `macos_type` | Type text naturally. A standalone HTTP(S) URL requires `url_as_text: true` for intentional field entry |
 | `macos_key` | Press keys or shortcuts (`cmd+t`, `cmd+l`, `enter`, `esc`, `tab`, …) |

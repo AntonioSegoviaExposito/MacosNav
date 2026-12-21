@@ -1366,9 +1366,14 @@ func checkWindow(_ window: WindowInfo, at point: CGPoint) {
 }
 
 func uniqueMatch(_ elements: [DetectedElement], _ query: String) -> DetectedElement? {
-    let candidates = elements.filter { $0.text.localizedCaseInsensitiveContains(query) }
-    let exact = candidates.filter { matchesLabel($0.text, query) }
-    if exact.count == 1 { return exact.first }
+    let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !key.isEmpty else { return nil }
+    let exact = elements.filter { matchesLabel($0.text, key) }
+    if !exact.isEmpty { return exact.count == 1 ? exact.first : nil }
+    // A unique substring can still be the wrong order, amount or account.
+    // Keep broad discovery in find, but require an exact numeric label for input.
+    guard !key.contains(where: { $0.isNumber }) else { return nil }
+    let candidates = elements.filter { $0.text.localizedCaseInsensitiveContains(key) }
     return candidates.count == 1 ? candidates.first : nil
 }
 

@@ -32,6 +32,7 @@ async function fixture(t) {
     if (args[0] === 'shot') {
       fs.writeFileSync(state, 'sample');
       if (!args.includes('--no-image')) fs.writeFileSync(args[1], 'jpeg');
+      if (args.includes('Dense')) console.log('[1] UI label'.repeat(20) + '\\n' + '[2] More'.repeat(1200));
     }
     if (args[0] === 'click' && !fs.existsSync(state)) process.exit(1);
     setTimeout(() => { event('end'); console.log('OK'); }, plan?.app === 'Slow' ? 5000 : args[0] === 'shot' ? 140 : 10);
@@ -73,7 +74,7 @@ test('serialized calls, private shot files and invalidation after input', async 
   assert.equal(shot.content.length, 1);
   assert.equal(click.content[0].text, 'OK');
   assert.ok((await call('macos_click', { id: 1 })).isError);
-  const image = await other.call('macos_shot');
+  const image = await other.call('macos_shot', { include_image: true });
   assert.equal(image.content[1].data, Buffer.from('jpeg').toString('base64'));
   const entries = await events();
   assert.deepEqual(entries.slice(0, 4).map(e => e.phase), ['start', 'end', 'start', 'end']);
@@ -210,4 +211,38 @@ test('web follow-ups can select the default browser without guessing a name', as
   assert.deepEqual(calls.map(e => e.args[0]), ['shot', 'find', 'review', 'run']);
   for (const {args} of calls.slice(0, 3)) assert.equal(args[args.indexOf('--app') + 1], app);
   assert.deepEqual(calls[3].plan, { app, window_id: 73, steps: [] });
+});
+
+test('incomplete or conflicting targets never dispatch a click', async t => {
+  const { call, events } = await fixture(t);
+  for (const args of [{}, { text: ' ' }, { x: 1 }, { y: 3 }, { id: 0 }, { id: 1, x: 1, y: 3 },
+    { text: 'Save', x: 4 }, { id: 3, text: 'Delete' }]) {
+    assert.ok((await call('macos_click', args)).isError);
+  }
+  assert.deepEqual(await events(), []);
+});
+
+test('shots default to bounded text, retain the coverage warning and allow explicit visual data', async t => {
+  const { call, events } = await fixture(t);
+  const shot = await call('macos_shot', { app: 'Dense', max_chars: 512 });
+  assert.equal(shot.content.length, 1);
+  assert.ok(shot.content[0].text.length <= 512);
+  assert.match(shot.content[0].text, /UI label/);
+  assert.match(shot.content[0].text, /Partial/);
+  assert.ok((await events())[0].args.includes('--no-image'));
+  const image = await call('macos_shot', { include_image: true, ocr: false });
+  assert.equal(image.content[1].type, 'image');
+  assert.ok((await call('macos_shot', { max_chars: 511 })).isError);
+});
+
+test('finish closes the HUD after success in the same call, outside the Swift plan', async t => {
+  const { call, events } = await fixture(t);
+  const plan = { app: 'App', steps: [{ action: 'press', label: 'Save' }] };
+  const result = await call('macos_run', { ...plan, finish: true });
+  assert.match(result.content[0].text, /HUD closed/);
+  const entries = await events();
+  assert.deepEqual(entries[0].plan, plan);
+  assert.deepEqual(entries.map(e => e.args[0]), ['run', 'run', 'stop', 'stop']);
+  assert.equal((await call('macos_run', { ...plan, finish: false })).content[0].text, 'OK');
+  assert.equal((await events()).length, 6);
 });

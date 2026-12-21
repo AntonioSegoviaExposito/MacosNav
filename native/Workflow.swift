@@ -81,44 +81,79 @@ func controlLabel(_ node: AXUIElement) -> String? {
     return axString(node, kAXPlaceholderValueAttribute) ?? axString(node, kAXHelpAttribute)
 }
 
+typealias ControlScan = (items: [Control], partial: Bool, text: [String])
+
 // Batch the common attributes into a single IPC round trip per node.
 // Never include field values in the representation sent to the harness.
-func scanControls(_ root: AXUIElement, in bounds: CGRect, budget: Double) -> (items: [Control], partial: Bool) {
+func scanControls(_ root: AXUIElement, in bounds: CGRect, budget: Double, observe: Bool = false) -> ControlScan {
     let deadline = ProcessInfo.processInfo.systemUptime + budget
     let attrs = [kAXRoleAttribute, kAXChildrenAttribute, "AXHidden", kAXSubroleAttribute,
                  kAXPositionAttribute, kAXSizeAttribute, kAXFocusedAttribute, kAXEnabledAttribute] as CFArray
-    var nodes = [(root, bounds)]
+    var nodes = [(root, bounds, observe)]
+    var text = [String]()
     var items = [Control]()
     var idx = 0
     var partial = false
     while idx < nodes.count {
         if ProcessInfo.processInfo.systemUptime >= deadline { partial = true; break }
-        let (node, clip) = nodes[idx]
+        let (node, clip, readText) = nodes[idx]
         idx += 1
         AXUIElementSetMessagingTimeout(node, 0.08)
         var values: CFArray?
         guard AXUIElementCopyMultipleAttributeValues(node, attrs, [], &values) == .success,
               let args = values as? [Any], args.count == 8, let role = args[0] as? String
         else { partial = true; continue }
-        if args[2] as? Bool == true { continue }
+        if args[2] as? Bool == true || args[3] as? String == "AXSecureTextField" { continue }
         let frame = axRect(args[4] as CFTypeRef, args[5] as CFTypeRef)
         let visible = role == "AXScrollArea" ? clip.intersection(frame ?? clip) : clip
         if visible.isEmpty { continue }
         if let children = args[1] as? [AXUIElement] {
             let space = 1500 - nodes.count
             if children.count > space { partial = true }
-            nodes.append(contentsOf: children.prefix(space).map { ($0, visible) })
+            let allowText = readText && !fieldRoles.contains(role)
+            nodes.append(contentsOf: children.prefix(space).map { ($0, visible, allowText) })
         }
-        guard fieldRoles.contains(role) || buttonRoles.contains(role),
-              args[3] as? String != "AXSecureTextField",
-              let rect = frame, rect.width > 0, rect.height > 0,
+        guard let rect = frame, rect.width > 0, rect.height > 0,
               visible.contains(CGPoint(x: rect.midX, y: rect.midY)) else { continue }
+        if readText, role == "AXStaticText", text.count < 3,
+           axFlag(node, "AXProtectedContent") != true, let value = axString(node, kAXValueAttribute) {
+            text.append(String(value.prefix(100)))
+        }
+        guard fieldRoles.contains(role) || buttonRoles.contains(role) else { continue }
         let label = controlLabel(node) ?? ""
         if label.isEmpty && !fieldRoles.contains(role) { continue }
         items.append(Control(node: node, role: role, label: label, frame: rect,
                              focused: args[6] as? Bool == true, enabled: args[7] as? Bool == true))
     }
-    return (items, partial)
+    return (items, partial, text)
+}
+
+// Observed state, never an assertion that the app saved or submitted anything.
+func axSummary(_ controls: [String], partial: Bool, text: [String], limit: Int) -> String {
+    var lines = ["AX controls=\(controls.count)" + (partial || controls.count > limit ? " (partial)" : "")]
+    lines += controls.prefix(limit)
+    for value in text.prefix(3) {
+        lines.append("Visible: " + String(value.prefix(100)).replacingOccurrences(of: "\n", with: " "))
+    }
+    return lines.joined(separator: "\n")
+}
+
+// Only observe the original window. A lost focus after mouse-up must never
+// turn a dispatched click into an invitation to retry or expose a different app.
+func observeClick(_ win: WindowInfo?) {
+    guard let win else { return }
+    func current() -> AXUIElement? {
+        guard isHudAlive(hudSend("CHECK")),
+              let front = findAppWindow(win.owner, exact: true), front.pid == win.pid, front.wid == win.wid,
+              sameFrame(front.frame, win.frame), let root = focusedWindow(pid: win.pid),
+              let frame = axFrame(root), sameFrame(frame, win.frame) else { return nil }
+        return root
+    }
+    usleep(65_000)
+    guard let root = current() else { print("Target changed. Inspect before further input."); return }
+    let scan = scanControls(root, in: win.frame, budget: 0.25, observe: true)
+    guard let after = current(), CFEqual(after, root) else { print("Target changed. Inspect before further input."); return }
+    print("\(win.owner) wid=\(win.wid) | " + axSummary(scan.items.map { $0.summary }, partial: scan.partial, text: scan.text, limit: 12))
 }
 
 func sameFrame(_ a: CGRect, _ b: CGRect) -> Bool {
@@ -161,6 +196,24 @@ struct FieldFocus {
         lastWritten = node
         pendingTab = false
         beforeTab = nil
+    }
+}
+
+// A press can start an asynchronous view transition. Only retry the read, and
+// only while the complete AX tree has no matching target. Never replay input.
+func namedControlScan(label: String, roles: Set<String>, afterPress: Bool, check: () -> Void,
+                      read: (Double) -> ControlScan) -> (scan: ControlScan, matches: [Control]) {
+    let deadline = ProcessInfo.processInfo.systemUptime + 0.7
+    var budget = 0.7
+    while true {
+        let scan = read(budget)
+        let matches = scan.items.filter { roles.contains($0.role) && matchesLabel($0.label, label) }
+        guard afterPress, matches.isEmpty, !scan.partial,
+              deadline - ProcessInfo.processInfo.systemUptime > 0.06 else { return (scan, matches) }
+        usleep(60_000)
+        check()
+        budget = deadline - ProcessInfo.processInfo.systemUptime
+        if budget <= 0 { return (scan, matches) }
     }
 }
 
@@ -246,9 +299,11 @@ func runWorkflow(_ plan: Workflow, scopePath: String?) {
                 checkTarget()
             }
         case "fill", "press":
-            let scan = scanControls(root, in: frame, budget: 0.7)
             let roles = step.action == "fill" ? fieldRoles : buttonRoles
-            let matches = scan.items.filter { roles.contains($0.role) && matchesLabel($0.label, step.label!) }
+            let (scan, matches) = namedControlScan(label: step.label!, roles: roles,
+                    afterPress: completed > 0 && plan.steps[completed - 1].action == "press", check: checkTarget) {
+                scanControls(root, in: frame, budget: $0)
+            }
             guard !scan.partial else { stop("Incomplete AX tree. Use macos_shot.") }
             guard matches.count == 1, let control = matches.first else {
                 let hints = scan.items.filter { roles.contains($0.role) }.prefix(15).map { $0.summary }
@@ -262,8 +317,11 @@ func runWorkflow(_ plan: Workflow, scopePath: String?) {
                   sameFrame(updated, control.frame) else { stop("Control changed or disabled.") }
             if step.action == "press" {
                 checkTarget()
+                // AppKit can animate a press longer than the 80 ms AX read budget.
+                // Allow the original request to finish. Never replay a timed-out press.
+                AXUIElementSetMessagingTimeout(node, 0.6)
                 guard AXUIElementPerformAction(node, kAXPressAction as CFString) == .success
-                else { stop("AXPress failed or timed out.") }
+                else { stop("AXPress was not confirmed. The button may already have been pressed.") }
             } else {
                 fill(node, text: step.text!, requireFocus: false)
             }
@@ -273,11 +331,11 @@ func runWorkflow(_ plan: Workflow, scopePath: String?) {
         if step.action != "wait_for" { usleep(65_000) }
     }
     checkTarget()
-    let final = scanControls(root, in: frame, budget: 0.55)
+    let final = scanControls(root, in: frame, budget: 0.55, observe: plan.steps.last?.action == "press")
     checkTarget()
     hudStatus("thinking", "Thinking")
-    print("Completed \(completed)/\(plan.steps.count) | \(win.owner) wid=\(win.wid) display=\(display.index) | AX controls=\(final.items.count)\(final.partial || final.items.count > 60 ? " (partial)" : "")")
-    for item in final.items.prefix(60) { print(item.summary) }
+    let summary = axSummary(final.items.map { $0.summary }, partial: final.partial, text: final.text, limit: 60)
+    print("Completed \(completed)/\(plan.steps.count) | \(win.owner) wid=\(win.wid) display=\(display.index) | \(summary)")
 }
 
 // Bind standalone key and type calls to the last inspected window. With only a

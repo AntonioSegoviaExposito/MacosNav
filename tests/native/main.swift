@@ -25,6 +25,26 @@ precondition(!sameFrame(window, window.insetBy(dx: 0, dy: 8)))
 func element(_ text: String, _ y: Int) -> DetectedElement {
     DetectedElement(id: y, text: text, source: "ocr", x: -400, y: y, w: 100, h: 20, confidence: 1)
 }
+// Check the decision to click as well as the decision to abstain.
+// Each expected index refers to a different physical control.
+let selectionCases: [([String], String, Int?)] = [
+    (["Faro 170", "Faro 17", "Faro 71"], "faro 17", 1),
+    (["Faro 17", "Faro 17"], "Faro 17", nil),
+    (["Faro 170"], "Faro 17", nil),
+    (["Faro 17 copia"], "Faro 17", nil),
+    (["117"], "17", nil),
+    (["Faro 71"], "Faro 17", nil),
+    (["12.50 €"], "12.5", nil),
+    (["17"], "17", 0),
+    (["Save as", "Save"], "save", 1),
+    (["Save", "Save as"], "sav", nil),
+    (["Save", "Save as"], "as", 1),
+    (["Open"], "  ", nil)
+]
+for (labels, query, expected) in selectionCases {
+    let candidates = labels.enumerated().map { element($0.element, $0.offset) }
+    precondition(uniqueMatch(candidates, query)?.id == expected)
+}
 let save = element("Save", 40)
 let saveAs = element("Save as", 60)
 precondition(uniqueMatch([save, saveAs], "Save")?.id == 40)
@@ -145,3 +165,27 @@ let table = ReviewRow.rows([element("Row 1", 10), element("Row 2", 40),
     DetectedElement(id: 4, text: "123", source: "ocr", x: 60, y: 11, w: 60, h: 20, confidence: 1)])
 precondition(table.map { $0.text } == ["Row 1 | 123", "Row 2"])
 print("Review, focus, browser URL and session scope tests passed")
+
+let brief = axSummary(["Button Edit", "Button Later"], partial: false,
+                      text: ["Saved\nlocally", "A", "B", "C"], limit: 1)
+precondition(brief == "AX controls=2 (partial)\nButton Edit\nVisible: Saved locally\nVisible: A\nVisible: B")
+precondition(axSummary([], partial: true, text: [], limit: 12).contains("(partial)"))
+precondition(axSummary([], partial: false, text: [], limit: 12) == "AX controls=0")
+
+// Only the AX read is simulated. Exercise the same resolver as macos_run.
+let delayedButton = Control(node: original, role: "AXButton", label: "Next",
+                            frame: window, focused: false, enabled: true)
+func transitionTest(afterPress: Bool, first: [Control], partial: Bool = false) -> (reads: Int, checks: Int, hits: Int) {
+    var reads = 0, checks = 0
+    let result = namedControlScan(label: "Next", roles: buttonRoles, afterPress: afterPress, check: { checks += 1 }) { _ in
+        reads += 1
+        return (reads == 1 ? first : [delayedButton], partial, [])
+    }
+    return (reads, checks, result.matches.count)
+}
+let transition = transitionTest(afterPress: true, first: [])
+precondition(transition == (2, 1, 1))
+precondition(transitionTest(afterPress: false, first: []).reads == 1)
+precondition(transitionTest(afterPress: true, first: [], partial: true).reads == 1)
+precondition(transitionTest(afterPress: true, first: [delayedButton, delayedButton]).reads == 1)
+precondition(transitionTest(afterPress: true, first: [delayedButton]).reads == 1)

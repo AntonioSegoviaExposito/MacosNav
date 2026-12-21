@@ -209,7 +209,7 @@ case "find":
         print("[\(m.id)] (\(m.x),\(m.y)) \(m.text)")
     }
     if cli.has("--click") {
-        guard let match = uniqueMatch(matches, query) else { fail("Ambiguous match. Take a new shot and choose an ID.") }
+        guard let match = uniqueMatch(matches, query) else { fail("No unique safe click. Numeric labels require exact text. Inspect before choosing an ID.") }
         let point = CGPoint(x: match.x, y: match.y)
         let target = state.window ?? windowAtPoint(point)
         hudStatus("action", "Clicking match")
@@ -218,6 +218,7 @@ case "find":
             checkWindow(target, at: point)
         }
         print("CLICKED [\(match.id)]")
+        observeClick(state.window)
     }
     hudStatus("thinking", "Thinking")
 
@@ -249,7 +250,7 @@ case "click":
     } else if let query = cli.opt("--text")?.lowercased() {
         let state = loadState(path: statePath)
         guard let el = uniqueMatch(state.elements, query) else {
-            fail("No unique match. Inspect macos_shot and choose an ID.")
+            fail("No unique safe click. Numeric labels require exact text. Inspect macos_shot before choosing an ID.")
         }
         pt = CGPoint(x: el.x, y: el.y)
         desc = "[\(el.id)] '\(el.text)'"
@@ -278,6 +279,7 @@ case "click":
             if let target { checkWindow(target, at: p) }
         }
         print("CLICKED \(desc) at (\(Int(p.x)),\(Int(p.y)))")
+        observeClick(target)
         hudStatus("thinking", "Thinking")
     }
 
