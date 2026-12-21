@@ -1,0 +1,27 @@
+.github/workflows/release.yml
+  s_ab7115deedb5c2::t_1b52abccdfbb1b 22
+LICENSE
+  s_ab7115deedb5c2::t_09bd4b0ccc5a31 1-21
+README.md
+  s_ab7115deedb5c2::t_879e0d1cf19269 129-132
+SECURITY.md
+  s_ab7115deedb5c2::t_c8f40e35c31a8c 1-7
+package.json
+  s_ab7115deedb5c2::t_0b5bc2c8f7d7d2 4
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "929610296e18b937e6f2b482549f357614a0487a",
+  "prompts": {},
+  "sessions": {
+    "s_ab7115deedb5c2": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d6a556c06ffeXQy3YZrbp35Egr",
+        "model": "gemini-4-hydrogen"
+      },
+      "human_author": "antoniose <antoniose@ext.inditex.com>"
+    }
+  }
+}
